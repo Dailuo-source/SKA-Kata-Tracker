@@ -495,6 +495,27 @@ body.wide .pqchip{bottom:calc(16px + var(--bulkh,0px))}
 .pqchip .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @keyframes pqspin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.pqchip .ring{animation:none}}
+/* Review before sending (silhouettes) */
+.rvlegend{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;background:#2E2E2E;color:#fff;border-radius:14px;padding:7px 12px;font-size:12.5px;font-weight:800;margin:0 0 10px}
+.rvlegend i{display:inline-block;width:24px;height:5px;border-radius:3px;margin-right:7px;vertical-align:middle}
+.rvmsg{font-size:13px;font-weight:700;color:var(--ink2);margin:0 0 10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.rvmsg.bad{color:#A0281C}
+.rvmsg .ring,.rvt .ring{width:16px;height:16px;flex:none;border-radius:50%;border:2.5px solid var(--line2);border-top-color:var(--ink);animation:pqspin 1s linear infinite}
+.rvgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 8px}
+body.wide .rvgrid{grid-template-columns:repeat(4,minmax(0,1fr))}
+.rvt{display:flex;flex-direction:column;gap:5px;min-width:0}
+.rvt .ph{position:relative;aspect-ratio:3/4;width:100%;border:0;padding:0;border-radius:12px;background:#ECECEA;overflow:hidden}
+.rvt .ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.rvt.big{grid-column:1/-1}
+.rvt.big .ph{aspect-ratio:auto;height:min(64vh,600px)}
+.rvt .n{position:absolute;top:6px;left:6px;min-width:26px;height:26px;padding:0 7px;border-radius:13px;background:var(--red);color:#fff;font-family:var(--f-d);font-weight:800;font-size:14px;display:flex;align-items:center;justify-content:center}
+.rvt .pt{position:absolute;right:6px;bottom:6px;padding:2px 8px;border-radius:9px;background:rgba(0,0,0,.6);color:#fff;font-size:11px;font-weight:800}
+.rvt .st{position:absolute;inset:0;display:flex;flex-direction:column;gap:6px;align-items:center;justify-content:center;font-size:12px;font-weight:800;color:var(--muted)}
+.rvt .acts{display:flex;gap:5px}
+.rvt .acts button{flex:1;min-width:0;min-height:34px;border-radius:10px;border:1.5px solid var(--line2);background:#fff;font-size:12px;font-weight:800;padding:0 4px}
+.rvt.off .ph{opacity:.3}
+.rvnote{font-size:11.5px;font-weight:700;color:#A0281C;line-height:1.3}
+.rvfoot{position:sticky;bottom:calc(-16px - env(safe-area-inset-bottom));background:#fff;margin:12px -16px 0;padding:10px 16px calc(16px + env(safe-area-inset-bottom));border-top:1px solid var(--line)}
 </style>
 </head>
 <body>
@@ -1068,7 +1089,7 @@ function publicData(d) {
 }
 function signOut(quiet, msg) {
   session = null; store('kt.session', null); sstore('kt.session', null);
-  picClear(); pqWipe();
+  picClear(); pqWipe(); rv = null;
   state.data = publicData(state.data); cacheData();
   state.tab = 'kata'; state.member = null; state.kata = null; state.who = null;
   hideSheet(); render();
@@ -1821,6 +1842,314 @@ function picTouchEnd() {
 document.addEventListener('touchend', picTouchEnd, { passive: true });
 document.addEventListener('touchcancel', picTouchEnd, { passive: true });
 
+/* ----- Silhouettes (Dec 1, Gary): the person becomes a dark shape with limb lines on top ----- */
+/*
+ * Same look as the preview Gary approved: plain #ECECEA ground, #2E2E2E shape, the person's own
+ * right arm and leg red, left white, body grey; a limb hidden behind the body is drawn faint.
+ * Cropped to the person (3:4). Runs on the phone; the photo itself never has to leave it.
+ * MediaPipe's pose model (tasks-vision, pinned) is loaded from jsDelivr and Google's model store
+ * the first time it's needed (about 20 MB, then cached by the browser).
+ */
+var SIL_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
+var SIL_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
+var SIL_COL = { bg: '#ECECEA', ink: '#2E2E2E', right: '#FF4852', left: '#FFFFFF', body: '#969696' };
+var SIL_RIGHT = [12, 14, 16, 20, 24, 26, 28, 30, 32], SIL_LEFT = [11, 13, 15, 19, 23, 25, 27, 29, 31];
+var SIL_SEGS = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [15, 19], [16, 20], [11, 23], [12, 24], [23, 24],
+  [23, 25], [25, 27], [24, 26], [26, 28], [27, 29], [29, 31], [27, 31], [28, 30], [30, 32], [28, 32]];
+var SIL_JOINTS = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
+var silLoad = null;
+function silModel() {
+  if (!silLoad) {
+    silLoad = import(SIL_CDN + '/vision_bundle.mjs').then(function (V) {
+      return V.FilesetResolver.forVisionTasks(SIL_CDN + '/wasm').then(function (files) {
+        var make = function (where) {
+          return V.PoseLandmarker.createFromOptions(files, {
+            baseOptions: { modelAssetPath: SIL_MODEL, delegate: where }, runningMode: 'IMAGE', numPoses: 3,
+            outputSegmentationMasks: true, minPoseDetectionConfidence: 0.4, minPosePresenceConfidence: 0.4
+          });
+        };
+        return make('GPU').catch(function () { return make('CPU'); });
+      });
+    });
+    silLoad.catch(function () { silLoad = null; });   // try again next time
+  }
+  return silLoad;
+}
+/** Runs the model on a canvas: masks (one per person) and landmarks, copied out before MediaPipe frees them. */
+function silDetect(model, cv) {
+  var det = { masks: [], poses: [] };
+  model.detect(cv, function (r) {
+    (r.segmentationMasks || []).forEach(function (m) { det.masks.push({ w: m.width, h: m.height, a: new Float32Array(m.getAsFloat32Array()) }); });
+    (r.landmarks || []).forEach(function (p) { det.poses.push(p.map(function (l) { return { x: l.x, y: l.y, v: l.visibility == null ? 1 : l.visibility }; })); });
+  });
+  return det;
+}
+function silResize(a, w, h, W, H) {
+  var o = new Float32Array(W * H);
+  for (var y = 0; y < H; y++) {
+    var sy = Math.min(h - 1, Math.floor(y * h / H));
+    for (var x = 0; x < W; x++) o[y * W + x] = a[sy * w + Math.min(w - 1, Math.floor(x * w / W))];
+  }
+  return o;
+}
+/** Gaussian-like blur of sigma s pixels (three box passes each way; one for a light touch). */
+function silBlur(src, W, H, s) {
+  var passes = s < 1.2 ? 1 : 3, r = Math.max(1, Math.round(passes === 1 ? s : (Math.sqrt(4 * s * s + 1) - 1) / 2));
+  var a = new Float32Array(src), t = new Float32Array(a.length), k = 2 * r + 1;
+  for (var pass = 0; pass < passes; pass++) {
+    for (var y = 0; y < H; y++) {
+      var row = y * W, sum = 0, i;
+      for (i = -r; i <= r; i++) sum += a[row + Math.min(W - 1, Math.max(0, i))];
+      for (var x = 0; x < W; x++) {
+        t[row + x] = sum / k;
+        sum += a[row + Math.min(W - 1, x + r + 1)] - a[row + Math.max(0, x - r)];
+      }
+    }
+    for (var x2 = 0; x2 < W; x2++) {
+      var sum2 = 0, j;
+      for (j = -r; j <= r; j++) sum2 += t[Math.min(H - 1, Math.max(0, j)) * W + x2];
+      for (var y2 = 0; y2 < H; y2++) {
+        a[y2 * W + x2] = sum2 / k;
+        sum2 += t[Math.min(H - 1, y2 + r + 1) * W + x2] - t[Math.max(0, y2 - r) * W + x2];
+      }
+    }
+  }
+  return a;
+}
+/** Keeps the people (pieces at least a fifth the size of the biggest) and drops stray specks. */
+function silPeople(b, W, H) {
+  var lab = new Int32Array(W * H), sizes = [0], stack = new Int32Array(W * H), n = 0;
+  for (var p = 0; p < b.length; p++) {
+    if (!b[p] || lab[p]) continue;
+    n++; var top = 0, size = 0; stack[top++] = p; lab[p] = n;
+    while (top) {
+      var q = stack[--top], x = q % W; size++;
+      if (x > 0 && b[q - 1] && !lab[q - 1]) { lab[q - 1] = n; stack[top++] = q - 1; }
+      if (x < W - 1 && b[q + 1] && !lab[q + 1]) { lab[q + 1] = n; stack[top++] = q + 1; }
+      if (q >= W && b[q - W] && !lab[q - W]) { lab[q - W] = n; stack[top++] = q - W; }
+      if (q < b.length - W && b[q + W] && !lab[q + W]) { lab[q + W] = n; stack[top++] = q + W; }
+    }
+    sizes.push(size);
+  }
+  var big = Math.max.apply(null, sizes), keep = sizes.map(function (s) { return s >= big * 0.2; });
+  var out = new Float32Array(W * H);
+  for (var i = 0; i < b.length; i++) if (lab[i] && keep[lab[i]]) out[i] = 1;
+  return { mask: out, big: big };
+}
+/**
+ * Draws the silhouette for one photo. src = canvas of the photo; det = silDetect's result;
+ * mk(w, h) makes a canvas. Returns the cropped canvas, or null when there's no person in it.
+ */
+function silRender(src, det, mk) {
+  var FW = src.width, FH = src.height;
+  if (!det.masks.length) return null;
+  // The outline is worked out at up to 720 px (about 4x quicker) and drawn smoothly at full size
+  var z = Math.min(1, 720 / Math.max(FW, FH)), W = Math.round(FW * z), H = Math.round(FH * z), n = W * H, s = Math.max(W, H) / 2048, i;
+  var m = new Float32Array(n);
+  det.masks.forEach(function (k) {
+    var a = k.w === W && k.h === H ? k.a : silResize(k.a, k.w, k.h, W, H);
+    for (var j = 0; j < n; j++) if (a[j] > m[j]) m[j] = a[j];
+  });
+  // Smooth outline: soften, cut at the middle, tidy, keep the people, then a hair of anti-aliasing
+  var b = silBlur(m, W, H, 4 * s), bin = new Uint8Array(n);
+  for (i = 0; i < n; i++) bin[i] = b[i] > 0.5 ? 1 : 0;
+  var sm = silBlur(bin, W, H, 2.5 * s);
+  for (i = 0; i < n; i++) bin[i] = sm[i] > 0.5 ? 1 : 0;
+  var ppl = silPeople(bin, W, H);
+  if (ppl.big < n * 0.005) return null;
+  var alpha = silBlur(ppl.mask, W, H, 0.8);
+  // Crop: the people, 16% to spare, 3:4
+  var x0 = W, y0 = H, x1 = 0, y1 = 0;
+  for (i = 0; i < n; i++) if (ppl.mask[i]) { var x = i % W, y = (i - x) / W; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  x0 /= z; x1 = (x1 + 1) / z; y0 /= z; y1 = (y1 + 1) / z;
+  var ch = Math.max((y1 - y0) * 1.16, (x1 - x0) * 1.16 * 4 / 3), cw = ch * 3 / 4;
+  if (ch > FH) { ch = FH; cw = Math.min(FW, ch * 3 / 4); }
+  if (cw > FW) { cw = FW; ch = Math.min(FH, cw * 4 / 3); }
+  cw = Math.round(cw); ch = Math.round(ch);
+  var l = Math.round(Math.max(0, Math.min(FW - cw, (x0 + x1) / 2 - cw / 2))), t = Math.round(Math.max(0, Math.min(FH - ch, (y0 + y1) / 2 - ch / 2)));
+  // The shape
+  var shape = mk(W, H), sx = shape.getContext('2d'), im = sx.createImageData(W, H), d = im.data;
+  for (i = 0; i < n; i++) { d[i * 4] = 46; d[i * 4 + 1] = 46; d[i * 4 + 2] = 46; d[i * 4 + 3] = Math.round(Math.min(1, alpha[i]) * 255); }
+  sx.putImageData(im, 0, 0);
+  var out = mk(cw, ch), c = out.getContext('2d');
+  c.fillStyle = SIL_COL.bg; c.fillRect(0, 0, cw, ch);
+  c.translate(-l, -t);
+  c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high';
+  c.drawImage(shape, 0, 0, FW, FH);
+  W = FW; H = FH;   // the lines are drawn at full size
+  // The lines: grey body, then hidden limbs, then visible ones over them; joints last
+  var lw = Math.max(3, ch * 0.012);
+  c.lineCap = 'round'; c.lineJoin = 'round'; c.lineWidth = lw;
+  det.poses.forEach(function (L) {
+    var pt = function (k) { return [L[k].x * W, L[k].y * H]; }, vis = function (k) { return L[k].v; };
+    var side = function (k) { return SIL_RIGHT.indexOf(k) >= 0 ? 'right' : SIL_LEFT.indexOf(k) >= 0 ? 'left' : ''; };
+    var mid = function (a, b2) { var p = pt(a), q = pt(b2); return [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]; };
+    var line = function (p, q, col, al) { c.globalAlpha = al; c.strokeStyle = col; c.beginPath(); c.moveTo(p[0], p[1]); c.lineTo(q[0], q[1]); c.stroke(); };
+    var sh = mid(11, 12), hp = mid(23, 24), hd = mid(7, 8);
+    line(sh, hp, SIL_COL.body, 0.9); line(sh, hd, SIL_COL.body, 0.9);
+    var limbs = [];
+    SIL_SEGS.forEach(function (sg) {
+      var a = side(sg[0]), b2 = side(sg[1]);
+      if (a && a === b2) limbs.push(sg); else line(pt(sg[0]), pt(sg[1]), SIL_COL.body, 0.9);
+    });
+    limbs.sort(function (p, q) { return Math.min(vis(p[0]), vis(p[1])) - Math.min(vis(q[0]), vis(q[1])); });
+    limbs.forEach(function (sg) { line(pt(sg[0]), pt(sg[1]), SIL_COL[side(sg[0])], Math.min(vis(sg[0]), vis(sg[1])) > 0.5 ? 1 : 0.45); });
+    SIL_JOINTS.slice().sort(function (p, q) { return vis(p) - vis(q); }).forEach(function (k) {
+      var p = pt(k);
+      c.globalAlpha = 1; c.fillStyle = SIL_COL.ink; c.beginPath(); c.arc(p[0], p[1], lw, 0, Math.PI * 2); c.fill();
+      c.globalAlpha = vis(k) > 0.5 ? 1 : 0.5; c.strokeStyle = SIL_COL[side(k)]; c.lineWidth = lw * 0.5;
+      c.beginPath(); c.arc(p[0], p[1], lw * 0.75, 0, Math.PI * 2); c.stroke(); c.lineWidth = lw;
+    });
+  });
+  c.globalAlpha = 1;
+  return out;
+}
+
+/* ----- Review before sending (Dec 1, Gary: "review how it would look first before I confirm") ----- */
+/*
+ * Picking photos (or "Make silhouettes" in Edit) starts a batch: each photo is shrunk and made into a
+ * silhouette on the phone, and the review panel fills in as they're done, numbered where they'll go.
+ * Per picture: Use photo / Silhouette, and (when adding) Remove. Nothing leaves the phone until Add
+ * (or Replace); then the chosen versions go into the send queue. Originals are dropped (Gary's choice).
+ * Closing the panel keeps the batch (the chip reopens it); Cancel or signing out drops it.
+ */
+var rv = null, rvSeq = 0, silReady = false;
+function rvNew(kata, mode) { rv = { kata: kata, mode: mode, items: [], busy: false, err: '' }; return rv; }
+function rvItem(o) { o.k = ++rvSeq; o.state = 'wait'; o.use = 'sil'; o.note = ''; return o; }
+function rvLeft() { return rv ? rv.items.filter(function (it) { return it.state === 'wait' || it.state === 'busy'; }).length : 0; }
+function rvFind(k) { return rv ? rv.items.filter(function (it) { return it.k === +k; })[0] : null; }
+function rvMk(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+function rvB64(url) { return url.slice(url.indexOf(',') + 1).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+function rvImg(src) {
+  return new Promise(function (ok, no) { var im = new Image(); im.onload = function () { ok(im); }; im.onerror = function () { no(new Error('Couldn’t read this picture')); }; im.src = src; });
+}
+function rvFromSrc(src) { return rvImg(src).then(function (im) { return { src: src, w: im.naturalWidth, h: im.naturalHeight, b64: rvB64(src) }; }); }
+/** An uploaded picture (Make silhouettes), fetched four at a time. */
+function rvFetch(id) {
+  if (picCache[id]) return rvFromSrc(picCache[id]);
+  var ids = [id].concat(rv.items.filter(function (x) { return x.replace && x.replace !== id && !x.photo && !picCache[x.replace]; }).map(function (x) { return x.replace; })).slice(0, 4);
+  return call('getPictures', ids).then(function (res) {
+    ids.forEach(function (x) { if (res && res[x]) picKeep(x, 'data:image/jpeg;base64,' + res[x]); });
+    if (!picCache[id]) throw new Error('Its file is missing from Drive');
+    return rvFromSrc(picCache[id]);
+  });
+}
+/** Works through the batch one picture at a time. */
+function rvWork() {
+  if (!rv || rv.busy) return;
+  var b = rv, it = b.items.filter(function (x) { return x.state === 'wait'; })[0];
+  if (!it) { rvPaint(); return; }
+  b.busy = true; it.state = 'busy'; rvPaint();
+  var photo = it.photo ? Promise.resolve(it.photo) : it.file ? picShrink(it.file, useScriptRoute ? 1080 : 1280, useScriptRoute ? 0.74 : 0.8) : rvFetch(it.replace);
+  photo.then(function (shot) {
+    it.photo = shot; it.file = null;
+    if (b.err) { it.state = 'none'; it.use = 'photo'; it.note = 'Photo only'; return; }
+    return silModel().then(function (model) {
+      silReady = true; rvPaint();
+      return rvImg(shot.src).then(function (im) {
+        var cv = rvMk(im.naturalWidth, im.naturalHeight);
+        cv.getContext('2d').drawImage(im, 0, 0);
+        var out = silRender(cv, silDetect(model, cv), rvMk);
+        if (out) { var u = out.toDataURL('image/jpeg', 0.86); it.sil = { src: u, w: out.width, h: out.height, b64: rvB64(u) }; it.state = 'ready'; }
+        else { it.state = 'none'; it.use = 'photo'; it.note = 'No person found'; }
+      });
+    }, function (e) {
+      b.err = 'The silhouette maker didn’t load (' + errMsg(e) + ').';
+      it.state = 'none'; it.use = 'photo'; it.note = 'Photo only';
+      report({ stage: 'silLoad', err: errMsg(e) });
+    });
+  }, function (e) {
+    it.state = 'fail'; it.use = 'remove'; it.note = errMsg(e);
+  }).catch(function (e) {
+    it.state = 'none'; it.use = 'photo'; it.note = 'Silhouette didn’t work: ' + errMsg(e);
+    report({ stage: 'silRender', err: errMsg(e) });
+  }).then(function () {
+    b.busy = false;
+    if (rv !== b) return;
+    rvPaint(); rvWork();
+  });
+}
+function rvOpen() {
+  if (!rv) return;
+  var add = rv.mode === 'add';
+  openSheet('<div class="grab"></div><h2 id="sheetTitle" tabindex="-1" data-focus style="outline:0">' + (add ? 'Review pictures' : 'Make silhouettes') + '</h2>' +
+    '<p><b>' + esc(rv.kata) + '</b> · ' + (add ? 'nothing is sent until you tap Add.' : 'pictures stay as they are until you tap Replace.') + ' Tap a picture to see it bigger.</p>' +
+    '<div class="rvlegend"><span><i style="background:' + SIL_COL.right + '"></i>Right arm / leg</span><span><i style="background:#fff"></i>Left arm / leg</span></div>' +
+    '<div id="rvMsg"></div><div class="rvgrid" id="rvGrid"></div>' +
+    '<div class="btnrow rvfoot"><button type="button" class="btn" data-rvcancel>Cancel</button><button type="button" class="btn primary" id="rvOk" data-rvok></button></div>');
+  rvPaint();
+}
+function rvTile(it, num) {
+  var busy = it.state === 'wait' || it.state === 'busy', off = it.use === 'remove';
+  var shot = it.use === 'photo' || !it.sil ? it.photo : it.sil, add = rv.mode === 'add';
+  var h = '<div class="rvt' + (it.big ? ' big' : '') + (off ? ' off' : '') + '" id="rvT' + it.k + '">' +
+    '<button type="button" class="ph" data-rvbig="' + it.k + '" aria-label="' + (num ? 'Movement ' + num + '. ' : '') + 'See it ' + (it.big ? 'smaller' : 'bigger') + '">' +
+    (shot && !busy ? '<img src="' + shot.src + '" alt="">' : '') +
+    (busy ? '<span class="st"><span class="ring"></span>' + (it.state === 'busy' ? 'Making…' : 'Waiting') + '</span>' : '') +
+    (num ? '<span class="n">' + num + '</span>' : '') +
+    (!busy && !off && it.use === 'photo' ? '<span class="pt">Photo</span>' : '') + '</button>';
+  if (!busy && it.state !== 'fail') {
+    h += '<div class="acts">';
+    if (it.sil && !off) h += '<button type="button" data-rvuse="' + it.k + '">' + (it.use === 'photo' ? 'Silhouette' : add ? 'Use photo' : 'Keep photo') + '</button>';
+    if (add) h += '<button type="button" data-rvdel="' + it.k + '">' + (off ? 'Put back' : 'Remove') + '</button>';
+    h += '</div>';
+  }
+  return h + (it.note ? '<div class="rvnote">' + esc(it.note) + '</div>' : '') + '</div>';
+}
+/** Brings the review panel up to date, redrawing only the tiles that changed. */
+function rvPaint() {
+  picChip();
+  var g = $('rvGrid');
+  if (!rv || !g) return;
+  var add = rv.mode === 'add', n = add ? picsOf(rv.kata).length + pqFor(rv.kata) : 0;
+  rv.items.forEach(function (it, i) {
+    var num = add ? (it.use === 'remove' || it.state === 'fail' ? 0 : ++n) : i + 1;
+    var h = rvTile(it, num), el = $('rvT' + it.k);
+    if (el && el._h === h) return;
+    var w = document.createElement('div'); w.innerHTML = h;
+    var t = w.firstChild; t._h = h;
+    if (el) g.replaceChild(t, el); else g.appendChild(t);
+  });
+  var left = rvLeft(), total = rv.items.length, ok = $('rvOk'), msg = $('rvMsg');
+  var chosen = rv.items.filter(function (it) { return add ? it.use !== 'remove' && it.state !== 'fail' : it.use === 'sil' && it.sil; }).length;
+  ok.disabled = !!left || !chosen;
+  ok.textContent = left ? 'Making ' + (total - left + 1) + ' of ' + total + '…' : (add ? 'Add ' : 'Replace ') + chosen + (chosen === 1 ? ' picture' : ' pictures');
+  msg.className = 'rvmsg' + (rv.err ? ' bad' : '');
+  msg.innerHTML = rv.err ? esc(rv.err) + ' <button type="button" class="pbtn" data-rvretry>Try again</button>'
+    : left && !silReady ? '<span class="ring"></span>Getting the silhouette maker ready. The first time takes a minute (about 20 MB); after that it’s quick.' : '';
+}
+function rvConfirm() {
+  if (!rv || rvLeft()) return;
+  var b = rv, who = session && session.name, recs = [];
+  b.items.forEach(function (it) {
+    if (b.mode === 'add') {
+      if (it.use === 'remove' || it.state === 'fail' || !it.photo) return;
+      var sil = it.use !== 'photo' && it.sil, sh = sil || it.photo;
+      recs.push({ kata: b.kata, up: picId(), w: sh.w, h: sh.h, b64: sh.b64, who: who, at: Date.now(), kind: sil ? 'sil' : 'photo' });
+    }
+    else if (it.use === 'sil' && it.sil) recs.push({ kata: b.kata, up: picId(), w: it.sil.w, h: it.sil.h, b64: it.sil.b64, who: who, at: Date.now(), kind: 'sil', replace: it.replace });
+  });
+  if (!recs.length) return;
+  rv = null; closeSheet(); picChip();
+  var chain = Promise.resolve();
+  recs.forEach(function (r) { chain = chain.then(function () { return pqAdd(r).then(function (seq) { pq.list.push({ seq: seq, kata: r.kata, rep: !!r.replace }); }); }); });
+  chain.then(function () {
+    toast((recs.length === 1 ? 'Picture saved' : recs.length + ' pictures saved') + ' on this phone. Sending them now; you can leave this page.');
+    if (state.kata === b.kata) render();
+    picRun();
+  }, function (e) { toast('Couldn’t save the pictures on this phone: ' + errMsg(e), true); });
+}
+/** Edit → Make silhouettes: this kata's photos (not ones that are silhouettes already) through the same review. */
+function rvConvert() {
+  var kata = state.kata, all = picsOf(kata), list = all.filter(function (p) { return p.k !== 's'; });
+  if (rv) { toast('Finish the ' + rv.kata + ' review first.', true); rvOpen(); return; }
+  if (!all.length) return;
+  if (!list.length) { toast('These pictures are all silhouettes already.'); return; }
+  rvNew(kata, 'convert');
+  list.forEach(function (p) { rv.items.push(rvItem({ replace: p.id })); });
+  rvOpen(); rvWork();
+}
+
 /* Adding pictures: each photo is shrunk to a JPEG on the phone, then sent. */
 function picId() {
   var a = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789', r = new Uint8Array(16), out = '';
@@ -1866,7 +2195,7 @@ function picShrink(file, max, q) {
  * 3. If that doesn't work either: in small pieces through the address route (slow, but always works).
  */
 function picSend(kata, up, shot, say) {
-  var whole = [kata, up, 0, shot.w, shot.h, '', shot.b64];
+  var whole = [kata, up, 0, shot.w, shot.h, '', shot.b64, '', shot.replace || '', shot.kind || ''];
   if (!useScriptRoute) {
     return request('addPicture', whole).then(function (params) { return viaFetch(params, 45000); }).catch(function (e) {
       if (!e || !e.network) throw e;
@@ -1903,7 +2232,7 @@ function picParts(kata, up, shot, say, size) {
   };
   return Promise.all([worker(), worker(), worker()]).then(function () {
     sstore('kt.picpart', String(size));
-    return request('addPicture', [kata, up, n, shot.w, shot.h, '', '', key]).then(viaScript).catch(function (e) {
+    return request('addPicture', [kata, up, n, shot.w, shot.h, '', '', key, shot.replace || '', shot.kind || '']).then(viaScript).catch(function (e) {
       if (e && e.fromSheet) throw e;
       return picAsk(up, 4).then(function (res) { if (res) return res; throw new Error('Can’t reach the sheet. Check your connection and try again.'); });
     });
@@ -1928,32 +2257,13 @@ function picAdd(files, forKata) {
     return;
   }
   if (!list.length) return;
-  var have = picsOf(kata).length + pqFor(kata);
+  if (rv && (rv.kata !== kata || rv.mode !== 'add')) { toast('Finish the ' + rv.kata + ' review first.', true); rvOpen(); return; }
+  var have = picsOf(kata).length + pqFor(kata) + (rv ? rv.items.filter(function (it) { return it.use !== 'remove'; }).length : 0);
   if (have + list.length > PIC_LIMIT) { toast('A kata can have up to ' + PIC_LIMIT + ' pictures. ' + kata + ' has ' + have + '.', true); return; }
   list.sort(function (a, b) { return (a.name || '').localeCompare(b.name || '', undefined, { numeric: true, sensitivity: 'base' }); });
-  var who = session && session.name, slow = useScriptRoute, saved = 0, skipped = 0;
-  pq.prep += list.length; picChip();
-  toast('Getting ' + (list.length === 1 ? 'the picture' : list.length + ' pictures') + ' ready… keep the tracker open a moment');
-  // One batch at a time, so pictures picked later always queue after these
-  pqPrep = pqPrep.then(function () {
-    var step = function (i) {
-      if (i >= list.length) return Promise.resolve();
-      return picShrink(list[i], slow ? 1080 : 1280, slow ? 0.74 : 0.8).then(function (shot) {
-        var rec = { kata: kata, up: picId(), w: shot.w, h: shot.h, b64: shot.b64, who: who, at: Date.now() };
-        return pqAdd(rec).then(function (seq) { pq.list.push({ seq: seq, kata: kata }); saved++; });
-      }, function () { skipped++; }).then(function () { pq.prep--; picChip(); return step(i + 1); });
-    };
-    return step(0);
-  }).then(function () {
-    if (saved) toast((saved === 1 ? 'Picture saved' : saved + ' pictures saved') + ' on this phone. Sending them now; you can leave this page.' + (skipped ? ' Couldn’t read ' + skipped + '.' : ''));
-    else toast('Couldn’t read ' + (skipped === 1 ? 'that picture.' : 'those pictures.'), true);
-    if (state.kata === kata) render();
-    picRun();
-  }).catch(function (err) {
-    pq.prep = 0; picChip();
-    report({ stage: 'picPrep', err: errMsg(err) });
-    toast('Couldn’t save the pictures on this phone: ' + errMsg(err), true);
-  });
+  if (!rv) rvNew(kata, 'add');
+  list.forEach(function (f) { rv.items.push(rvItem({ file: f })); });
+  rvOpen(); rvWork();
 }
 
 /*
@@ -1965,8 +2275,8 @@ function picAdd(files, forKata) {
  * did arrive before a pause is never added twice. Signing out empties the queue.
  */
 var pq = { list: [], running: false, done: 0, prep: 0, frac: 0, paused: '', fails: 0, timer: null, sentTo: {} };
-var pqPrep = Promise.resolve(), pqMem = null, pqDbP = null;
-function pqFor(kata) { return pq.list.filter(function (x) { return x.kata === kata; }).length; }
+var pqMem = null, pqDbP = null;
+function pqFor(kata) { return pq.list.filter(function (x) { return x.kata === kata && !x.rep; }).length; }
 function pqDb() {
   if (!pqDbP) pqDbP = new Promise(function (ok, no) {
     try {
@@ -2004,7 +2314,7 @@ function pqLoad() {
     c.onsuccess = function () {
       var cur = c.result;
       if (!cur) return;
-      (cur.value && cur.value.who === who ? keep : drop).push({ seq: cur.key, kata: cur.value && cur.value.kata });
+      (cur.value && cur.value.who === who ? keep : drop).push({ seq: cur.key, kata: cur.value && cur.value.kata, rep: !!(cur.value && cur.value.replace) });
       cur.continue();
     };
     t.oncomplete = function () {
@@ -2016,7 +2326,7 @@ function pqLoad() {
   }).catch(function () {});
 }
 function picNetErr(e) { return !!(e && (e.network || /reach the sheet|timed out|route failed|network|failed to fetch|busy|lock/i.test(e.message || ''))); }
-function picBadPic(e) { return /too big|isn’t a picture|No kata called|already has \d+ pictures/i.test((e && e.message) || ''); }
+function picBadPic(e) { return /too big|isn’t a picture|No kata called|already has \d+ pictures|picture is gone/i.test((e && e.message) || ''); }
 function std64(b) { b = b.replace(/-/g, '+').replace(/_/g, '/'); while (b.length % 4) b += '='; return b; }
 
 /** Sends the oldest waiting picture, then the next, until none are left or the connection drops. */
@@ -2042,7 +2352,7 @@ function picRun() {
     if (picBadPic(err) || (!picNetErr(err) && ++pq.fails >= 4)) {
       // The sheet refused this picture (or kept refusing it): drop it and go on with the rest
       report({ stage: 'picSend', err: errMsg(err), kata: item.kata });
-      toast('One picture for ' + item.kata + ' wasn’t added: ' + errMsg(err), true);
+      toast('One picture for ' + item.kata + ' wasn’t ' + (item.rep ? 'replaced' : 'added') + ': ' + errMsg(err), true);
       return pqDel(item.seq);
     }
     throw err;
@@ -2054,7 +2364,7 @@ function picRun() {
     if (pq.list.length) { picRun(); return; }
     var where = Object.keys(pq.sentTo), n = pq.done;
     pq.done = 0; pq.sentTo = {}; picChip();
-    if (n) toast(n + (n === 1 ? ' picture' : ' pictures') + ' added' + (where.length === 1 ? ' to ' + where[0] : ''));
+    if (n) toast(n + (n === 1 ? ' picture' : ' pictures') + ' sent' + (where.length === 1 ? ' for ' + where[0] : ''));
   }, function (err) {
     pq.running = false; pq.frac = 0;
     if (/^SIGNED_OUT/.test((err && err.message) || '')) { picChip(); if (session) signOut(true, errMsg(err)); return; }
@@ -2068,7 +2378,7 @@ function picRun() {
 /** The chip on every screen while pictures are being prepared or sent. Tap: go to that kata (and try again now). */
 function picChip() {
   var c = $('pqChip');
-  var n = pq.list.length, busy = n || pq.prep;
+  var n = pq.list.length, rn = rv ? rv.items.length : 0, rl = rvLeft(), busy = n || pq.prep || rn;
   if (!busy) {
     if (c) c.hidden = true;
     document.body.style.setProperty('--pqh', '0px');
@@ -2080,13 +2390,14 @@ function picChip() {
     document.body.appendChild(c);
   }
   var total = pq.done + n, at = Math.min(total, pq.done + 1);
-  var text = pq.prep ? 'Getting ' + pq.prep + (pq.prep === 1 ? ' picture' : ' pictures') + ' ready…'
+  var text = rn ? (rl ? 'Making silhouettes ' + (rn - rl + 1) + ' of ' + rn + '…' : rn + (rn === 1 ? ' picture' : ' pictures') + ' ready to review')
+    : pq.prep ? 'Getting ' + pq.prep + (pq.prep === 1 ? ' picture' : ' pictures') + ' ready…'
     : pq.paused ? n + (n === 1 ? ' picture' : ' pictures') + ' waiting · ' + pq.paused
     : 'Sending picture ' + at + ' of ' + total;
-  c.classList.toggle('paused', !!pq.paused && !pq.prep);
+  c.classList.toggle('paused', (!!pq.paused && !pq.prep && !rn) || (!!rn && !rl));
   c.innerHTML = '<span class="ring"></span><span class="t">' + esc(text) + '</span>' +
-    (!pq.prep && !pq.paused && total ? '<span class="bar" style="width:' + Math.round((pq.done + pq.frac) / total * 100) + '%"></span>' : '');
-  c.setAttribute('aria-label', text + (pq.paused ? '. Tap to try again.' : '. Tap to open the kata.'));
+    (!rn && !pq.prep && !pq.paused && total ? '<span class="bar" style="width:' + Math.round((pq.done + pq.frac) / total * 100) + '%"></span>' : '');
+  c.setAttribute('aria-label', text + (rn ? '. Tap to open the review.' : pq.paused ? '. Tap to try again.' : '. Tap to open the kata.'));
   c.hidden = false;
   document.body.style.setProperty('--pqh', (c.offsetHeight + 8) + 'px');
 }
@@ -2116,7 +2427,9 @@ function openPics() {
         '<div class="acts"><button type="button" class="pic-ib" data-picmv="-1" data-pid="' + id + '" aria-label="Move movement ' + (i + 1) + ' up"' + (i === 0 ? ' disabled' : '') + '>' + ICON.up + '</button>' +
         '<button type="button" class="pic-ib" data-picmv="1" data-pid="' + id + '" aria-label="Move movement ' + (i + 1) + ' down"' + (i === list.length - 1 ? ' disabled' : '') + '>' + ICON.down + '</button>' +
         '<button type="button" class="pic-ib end" data-picdel="' + id + '" aria-label="Remove movement ' + (i + 1) + '">' + ICON.trash + '</button></div></div>';
-    }).join('') + '</div><div class="btnrow" style="margin-top:10px"><button type="button" class="btn primary" data-close>Done</button></div>');
+    }).join('') + '</div><div class="btnrow" style="margin-top:10px">' +
+    (list.some(function (p) { return p.k !== 's'; }) ? '<button type="button" class="btn" data-rvconvert>Make silhouettes</button>' : '') +
+    '<button type="button" class="btn primary" data-close>Done</button></div>');
   picPaint();
 }
 function picRowsSnap() {
@@ -3080,7 +3393,17 @@ document.addEventListener('click', function (e) {
     picInput().click();
   }
   else if (d.picgo) { picStop(); picGo(+d.picgo); }
+  else if (d.rvbig) { var rb = rvFind(d.rvbig); if (rb) { rb.big = !rb.big; rvPaint(); var te = $('rvT' + rb.k); if (te && rb.big) te.scrollIntoView({ block: 'nearest' }); } }
+  else if (d.rvuse) { var ru = rvFind(d.rvuse); if (ru) { ru.use = ru.use === 'photo' ? 'sil' : 'photo'; rvPaint(); } }
+  else if (d.rvdel) { var rd = rvFind(d.rvdel); if (rd) { if (rd.use === 'remove') rd.use = rd.was || (rd.sil ? 'sil' : 'photo'); else { rd.was = rd.use; rd.use = 'remove'; } rvPaint(); } }
+  else if (d.rvok !== undefined) { rvConfirm(); }
+  else if (d.rvcancel !== undefined) { var rc = rv && rv.mode; rv = null; closeSheet(); picChip(); toast(rc === 'add' ? 'Pictures not added' : 'Nothing changed'); }
+  else if (d.rvretry !== undefined) {
+    if (rv) { rv.err = ''; rv.items.forEach(function (it) { if (it.note === 'Photo only') { it.state = 'wait'; it.use = 'sil'; it.note = ''; } }); rvPaint(); rvWork(); }
+  }
+  else if (d.rvconvert !== undefined) { rvConvert(); }
   else if (d.pqchip !== undefined) {
+    if (rv) { rvOpen(); return; }
     var qk = pq.list.length && pq.list[0].kata;
     if (pq.paused) { pq.paused = ''; picRun(); }
     if (qk && !(state.tab === 'kata' && state.kata === qk)) go('kata', null, qk);
