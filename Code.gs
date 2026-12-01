@@ -40,8 +40,11 @@ var REQ_HEAD = ['ID', 'Time', 'Type', 'Member', 'Kata', 'From', 'To', 'Note', 'S
 var LEVELS = ['Member', 'Moderator', 'Instructor', 'Admin'];
 // Kata pictures (Nov 2026): one row per picture. A movement's number is its place in the kata's list
 // (Order), so reordering renumbers. The files sit in one private Drive folder (Script Property PICS_FOLDER).
-var PIC_HEAD = ['ID', 'Kata', 'Order', 'File ID', 'Caption', 'Width', 'Height', 'Added by', 'Added at', 'Kind'];
+var PIC_HEAD = ['ID', 'Kata', 'Order', 'File ID', 'Caption', 'Width', 'Height', 'Added by', 'Added at', 'Kind', 'Pose'];
 // Kind (Dec 1): Silhouette (made on the phone, Gary's choice; the photo never leaves it) or Photo.
+// Pose (Dec 1, so the limb lines can be adjusted): a silhouette's file is the shape only, and Pose holds
+// its joints as JSON [[ [x, y, visibility] x 33 ] per person], x and y as fractions of the picture;
+// the page draws the lines. A Silhouette without a Pose has its lines baked in (made before this).
 var PICS_FOLDER_NAME = 'S.A. Karate Kata Tracker pictures';
 var PIC_MAX_BYTES = 3 * 1024 * 1024;   // one picture, after the page has shrunk it
 var PIC_MAX_PER_KATA = 150;
@@ -162,6 +165,7 @@ function dispatch_(r) {
     addPerson: [addPerson_, 'Admin'],
     removeFamily: [removeFamily_, 'Admin'],
     setPhoneApp: [setPhoneApp_, 'Admin'],
+    setPose: [setPose_, 'Instructor'],
     getPictures: [getPictures_, 'Moderator'],
     picDone: [picDone_, 'Moderator'],
     picPart: [picPart_, 'Instructor'],
@@ -845,15 +849,20 @@ function readPictures_(ss) {
     var id = str_(v[r][c('ID')]), kata = str_(v[r][c('Kata')]);
     if (!id || !kata) continue;
     out.push({ row: r + 1, id: id, kata: kata, order: Number(v[r][c('Order')]) || 9999, fileId: str_(v[r][c('File ID')]),
-      cap: str_(v[r][c('Caption')]), w: Number(v[r][c('Width')]) || 0, h: Number(v[r][c('Height')]) || 0, kind: str_(v[r][c('Kind')]) });
+      cap: str_(v[r][c('Caption')]), w: Number(v[r][c('Width')]) || 0, h: Number(v[r][c('Height')]) || 0, kind: str_(v[r][c('Kind')]),
+      pose: c('Pose') >= 0 ? str_(v[r][c('Pose')]) : '' });
   }
   return out.sort(function (a, b) { return a.order - b.order || a.row - b.row; });
 }
 
-/** { kata name: [{ id, cap, w, h, k }] in movement order } (k 's' = silhouette). File IDs never go to the page. */
+/** { kata name: [{ id, cap, w, h, k, p }] in movement order } (k 's' = silhouette, p = its joints). File IDs never go to the page. */
 function picturesByKata_(rows) {
   var out = {};
-  rows.forEach(function (p) { (out[p.kata] = out[p.kata] || []).push({ id: p.id, cap: p.cap, w: p.w, h: p.h, k: p.kind === 'Silhouette' ? 's' : '' }); });
+  rows.forEach(function (p) {
+    var o = { id: p.id, cap: p.cap, w: p.w, h: p.h, k: p.kind === 'Silhouette' ? 's' : '' };
+    if (p.pose) o.p = p.pose;
+    (out[p.kata] = out[p.kata] || []).push(o);
+  });
   return out;
 }
 function picReply_(ss, kata) { return { kata: kata, list: picturesByKata_(readPictures_(ss))[kata] || [] }; }
@@ -885,7 +894,7 @@ function picDone_(ss, s, up) {
  * (same number and caption; it takes up as its new ID; the old file goes to the Drive bin).
  * kind: 'sil' for a silhouette, else a photo.
  */
-function addPicture_(ss, s, kata, up, n, w, h, caption, data, key, replaceId, kind) {
+function addPicture_(ss, s, kata, up, n, w, h, caption, data, key, replaceId, kind, pose) {
   kata = str_(kata); up = picUp_(up);
   if (!readKata_(ss, getSettings_()).some(function (k) { return k.name === kata; })) throw new Error('No kata called ' + kata + '.');
   var b64 = str_(data);
@@ -906,7 +915,7 @@ function addPicture_(ss, s, kata, up, n, w, h, caption, data, key, replaceId, ki
   var bytes = Utilities.base64DecodeWebSafe(pad64_(b64));
   if (bytes.length > PIC_MAX_BYTES) throw new Error('That picture is too big.');
   if (bytes.length < 100 || (bytes[0] & 255) !== 0xFF || (bytes[1] & 255) !== 0xD8) throw new Error('That isn’t a picture the tracker can use.');
-  var kindName = str_(kind) === 'sil' ? 'Silhouette' : 'Photo';
+  var kindName = str_(kind) === 'sil' ? 'Silhouette' : 'Photo', poseText = kindName === 'Silhouette' ? picPose_(pose) : '';
   return withLock_(function () {
     var rows = readPictures_(ss);
     if (rows.some(function (p) { return p.id === up; })) return picReply_(ss, kata);   // already saved
@@ -921,6 +930,7 @@ function addPicture_(ss, s, kata, up, n, w, h, caption, data, key, replaceId, ki
       sh.getRange(old.row, col('Width')).setValue(picDim_(w));
       sh.getRange(old.row, col('Height')).setValue(picDim_(h));
       sh.getRange(old.row, col('Kind')).setValue(kindName);
+      sh.getRange(old.row, col('Pose')).setValue(poseText);
       var of = picFile_(old.fileId);
       if (of) { try { of.setTrashed(true); } catch (e) {} }
       SpreadsheetApp.flush();
@@ -929,7 +939,7 @@ function addPicture_(ss, s, kata, up, n, w, h, caption, data, key, replaceId, ki
     var mine = rows.filter(function (p) { return p.kata === kata; });
     if (mine.length >= PIC_MAX_PER_KATA) throw new Error(kata + ' already has ' + PIC_MAX_PER_KATA + ' pictures.');
     var file = picsRoot_().createFile(Utilities.newBlob(bytes, 'image/jpeg', kata + ' ' + up + '.jpg'));
-    sh.appendRow([up, kata, mine.length + 1, file.getId(), picCaption_(caption), picDim_(w), picDim_(h), s.name, new Date(), kindName]);
+    sh.appendRow([up, kata, mine.length + 1, file.getId(), picCaption_(caption), picDim_(w), picDim_(h), s.name, new Date(), kindName, poseText]);
     picRenumber_(ss, kata);
     SpreadsheetApp.flush();
     return picReply_(ss, kata);
@@ -975,6 +985,37 @@ function findPicture_(ss, id) {
   var p = readPictures_(ss).filter(function (x) { return x.id === str_(id); })[0];
   if (!p) throw new Error('That picture is gone. Refresh and try again.');
   return p;
+}
+
+/** Checks and tidies a silhouette's joints (see PIC_HEAD). */
+function picPose_(t) {
+  t = str_(t);
+  if (!t) return '';
+  if (t.length > 12000) throw new Error('Bad request.');
+  var p;
+  try { p = JSON.parse(t); } catch (e) { throw new Error('Bad request.'); }
+  if (!Array.isArray(p) || !p.length || p.length > 3) throw new Error('Bad request.');
+  var num = function (x, k) { x = Number(x); if (!isFinite(x) || Math.abs(x) > 10) throw new Error('Bad request.'); return Math.round(x * k) / k; };
+  return JSON.stringify(p.map(function (L) {
+    if (!Array.isArray(L) || L.length !== 33) throw new Error('Bad request.');
+    return L.map(function (q) {
+      if (!Array.isArray(q) || q.length < 3) throw new Error('Bad request.');
+      return [num(q[0], 10000), num(q[1], 10000), num(q[2], 100)];
+    });
+  }));
+}
+
+/** Saves adjusted limb lines for a silhouette (its joints only; the picture file is the shape). */
+function setPose_(ss, s, id, pose) {
+  var text = picPose_(pose);
+  if (!text) throw new Error('Bad request.');
+  return withLock_(function () {
+    var p = findPicture_(ss, id);
+    if (p.kind !== 'Silhouette' || !p.pose) throw new Error('That picture’s lines can’t be adjusted.');
+    ss.getSheetByName(TAB.PICTURES).getRange(p.row, PIC_HEAD.indexOf('Pose') + 1).setValue(text);
+    SpreadsheetApp.flush();
+    return picReply_(ss, p.kata);
+  });
 }
 
 function captionPicture_(ss, s, id, caption) {
