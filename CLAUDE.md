@@ -127,7 +127,7 @@ Inside the `index.html` script, search for:
 Steps only Gary can do (App Atlas shows these as his to-dos). One line each; delete a line once it's done.
 
 - [ ] Look at the new motion: folds sliding (Movements, Overview's Currently learning, Readiness's Kata to focus on; Grid filters on a computer) and pictures sliding; say if any is too slow, too quick or jumps
-- [ ] Kata pictures: close and reopen the tracker on the phone first (to get the fixed page), then (add a few to one kata, reorder, caption, remove), then add each kata's movements
+- [ ] Kata pictures: close and reopen the tracker on the phone (fixed page), add a few to one kata, reorder, caption, remove; then add each kata's movements
 - [ ] Do the Wix steps in wix/SETUP.md
 - [ ] Everyone with a level connects their dojo website account
 - [ ] Point the Lesson Planner's tracker links at the Wix Kata Tracker page
