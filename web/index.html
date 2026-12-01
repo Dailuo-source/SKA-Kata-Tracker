@@ -1868,7 +1868,9 @@ function silModel() {
             outputSegmentationMasks: true, minPoseDetectionConfidence: 0.4, minPosePresenceConfidence: 0.4
           });
         };
-        return make('GPU').catch(function () { return make('CPU'); });
+        // CPU on purpose (Dec 1): on Gary's Samsung the GPU's outline came back blank, so every picture said
+        // "No person found". On the CPU the outline is plain numbers; still under a second a picture.
+        return make('CPU');
       });
     });
     silLoad.catch(function () { silLoad = null; });   // try again next time
@@ -1877,9 +1879,13 @@ function silModel() {
 }
 /** Runs the model on a canvas: masks (one per person) and landmarks, copied out before MediaPipe frees them. */
 function silDetect(model, cv) {
-  var det = { masks: [], poses: [] };
+  var det = { masks: [], poses: [], max: 0 };
   model.detect(cv, function (r) {
-    (r.segmentationMasks || []).forEach(function (m) { det.masks.push({ w: m.width, h: m.height, a: new Float32Array(m.getAsFloat32Array()) }); });
+    (r.segmentationMasks || []).forEach(function (m) {
+      var a = new Float32Array(m.getAsFloat32Array());
+      for (var i = 0; i < a.length; i += 7) if (a[i] > det.max) det.max = a[i];
+      det.masks.push({ w: m.width, h: m.height, a: a });
+    });
     (r.landmarks || []).forEach(function (p) { det.poses.push(p.map(function (l) { return { x: l.x, y: l.y, v: l.visibility == null ? 1 : l.visibility }; })); });
   });
   return det;
@@ -1940,8 +1946,38 @@ function silPeople(b, W, H) {
  * Draws the silhouette for one photo. src = canvas of the photo; det = silDetect's result;
  * mk(w, h) makes a canvas. Returns the cropped canvas, or null when there's no person in it.
  */
+/**
+ * A body shape drawn from the pose points (thick limbs, torso, head), for when the model finds the
+ * person but its outline comes back empty. Sized from the torso so it fits any distance from the camera.
+ */
+function silPoseMask(poses, W, H, mk) {
+  var cv = mk(W, H), c = cv.getContext('2d');
+  c.fillStyle = c.strokeStyle = '#000'; c.lineCap = 'round'; c.lineJoin = 'round';
+  poses.forEach(function (L) {
+    var pt = function (k) { return [L[k].x * W, L[k].y * H]; };
+    var mid = function (a, b) { var p = pt(a), q = pt(b); return [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]; };
+    var sh = mid(11, 12), hp = mid(23, 24), u = Math.hypot(sh[0] - hp[0], sh[1] - hp[1]) || H * 0.25;
+    var bone = function (a, b, w) { var p = pt(a), q = pt(b); c.lineWidth = w * u; c.beginPath(); c.moveTo(p[0], p[1]); c.lineTo(q[0], q[1]); c.stroke(); };
+    c.lineWidth = 0.3 * u; c.beginPath();
+    [11, 12, 24, 23].forEach(function (k, i) { var p = pt(k); if (i) c.lineTo(p[0], p[1]); else c.moveTo(p[0], p[1]); });
+    c.closePath(); c.fill(); c.stroke();
+    bone(11, 13, 0.24); bone(13, 15, 0.2); bone(12, 14, 0.24); bone(14, 16, 0.2); bone(15, 19, 0.16); bone(16, 20, 0.16);
+    bone(23, 25, 0.32); bone(25, 27, 0.24); bone(24, 26, 0.32); bone(26, 28, 0.24); bone(27, 31, 0.15); bone(28, 32, 0.15); bone(29, 31, 0.15); bone(30, 32, 0.15);
+    var hd = mid(7, 8), nk = [(hd[0] + sh[0]) / 2, (hd[1] + sh[1]) / 2];
+    c.lineWidth = 0.22 * u; c.beginPath(); c.moveTo(sh[0], sh[1]); c.lineTo(nk[0], nk[1]); c.stroke();
+    c.beginPath(); c.arc(hd[0], hd[1], 0.25 * u, 0, Math.PI * 2); c.fill();
+  });
+  var d = c.getImageData(0, 0, W, H).data, a = new Float32Array(W * H);
+  for (var i = 0; i < a.length; i++) a[i] = d[i * 4 + 3] / 255;
+  return { w: W, h: H, a: a };
+}
 function silRender(src, det, mk) {
   var FW = src.width, FH = src.height;
+  // Person found but no usable outline: use the shape drawn from the pose points
+  if ((!det.masks.length || det.max < 0.3) && det.poses.length) {
+    det.masks = [silPoseMask(det.poses, Math.round(FW * Math.min(1, 720 / Math.max(FW, FH))), Math.round(FH * Math.min(1, 720 / Math.max(FW, FH))), mk)];
+    det.drawn = true;
+  }
   if (!det.masks.length) return null;
   // The outline is worked out at up to 720 px (about 4x quicker) and drawn smoothly at full size
   var z = Math.min(1, 720 / Math.max(FW, FH)), W = Math.round(FW * z), H = Math.round(FH * z), n = W * H, s = Math.max(W, H) / 2048, i;
@@ -2034,6 +2070,15 @@ function rvFetch(id) {
     return rvFromSrc(picCache[id]);
   });
 }
+/** Writes what the silhouette maker saw to the script's run log (Executions), once per batch, for fixing. */
+function silTell(b, info) {
+  if (b.told) return;
+  b.told = true;
+  try {
+    var body = JSON.stringify({ action: 'clientLog', a: JSON.stringify([Object.assign({ stage: 'silhouette', ua: navigator.userAgent, at: new Date().toISOString() }, info)]) });
+    if (navigator.sendBeacon) navigator.sendBeacon(API_URL, body);
+  } catch (e) {}
+}
 /** Works through the batch one picture at a time. */
 function rvWork() {
   if (!rv || rv.busy) return;
@@ -2049,9 +2094,11 @@ function rvWork() {
       return rvImg(shot.src).then(function (im) {
         var cv = rvMk(im.naturalWidth, im.naturalHeight);
         cv.getContext('2d').drawImage(im, 0, 0);
-        var out = silRender(cv, silDetect(model, cv), rvMk);
+        var det = silDetect(model, cv), info = { masks: det.masks.length, max: Math.round(det.max * 100) / 100, poses: det.poses.length, w: cv.width, h: cv.height };
+        var out = silRender(cv, det, rvMk);
+        if (det.drawn) silTell(b, Object.assign({ what: 'outline empty, shape drawn from the pose' }, info));
         if (out) { var u = out.toDataURL('image/jpeg', 0.86); it.sil = { src: u, w: out.width, h: out.height, b64: rvB64(u) }; it.state = 'ready'; }
-        else { it.state = 'none'; it.use = 'photo'; it.note = 'No person found'; }
+        else { it.state = 'none'; it.use = 'photo'; it.note = 'No person found'; silTell(b, Object.assign({ what: 'no person' }, info)); }
       });
     }, function (e) {
       b.err = 'The silhouette maker didn’t load (' + errMsg(e) + ').';
