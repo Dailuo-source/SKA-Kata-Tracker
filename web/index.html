@@ -516,6 +516,9 @@ body.wide .rvgrid{grid-template-columns:repeat(4,minmax(0,1fr))}
 .rvt.off .ph{opacity:.3}
 .rvnote{font-size:11.5px;font-weight:700;color:#A0281C;line-height:1.3}
 .rvfoot{position:sticky;bottom:calc(-16px - env(safe-area-inset-bottom));background:#fff;margin:12px -16px 0;padding:10px 16px calc(16px + env(safe-area-inset-bottom));border-top:1px solid var(--line)}
+/* Adjusting limb lines */
+.edwrap{display:flex;justify-content:center;background:#ECECEA;border-radius:14px;padding:6px;margin-bottom:4px}
+.edcv{display:block;touch-action:none;border-radius:10px;cursor:pointer}
 </style>
 </head>
 <body>
@@ -1617,7 +1620,7 @@ function picInput() {
   document.body.appendChild(f);
   return f;
 }
-var picCache = {}, picKeys = [], picBad = {}, picFlight = false, picTouch = null;
+var picCache = {}, picKeys = [], picBad = {}, picFlight = false, picTouch = null, picShape = {};
 var PIC_LIMIT = 150;
 function hasPics() { return isMod() && !!(state.data && state.data.pictures); }
 function picsOf(kata) { return (state.data && state.data.pictures && state.data.pictures[kata]) || []; }
@@ -1627,7 +1630,7 @@ function picKeep(id, src) {
   while (picKeys.length > 160) delete picCache[picKeys.shift()];
 }
 function picStop() { pic.play = false; clearInterval(pic.timer); pic.timer = null; }
-function picClear() { picStop(); picCache = {}; picKeys = []; picBad = {}; pic.kata = null; pic.i = 0; pic.confirm = null; pic.shown = null; if (pic.full) { pic.full = false; document.body.style.overflow = ''; } }
+function picClear() { picStop(); picCache = {}; picKeys = []; picShape = {}; picBad = {}; pic.kata = null; pic.i = 0; pic.confirm = null; pic.shown = null; if (pic.full) { pic.full = false; document.body.style.overflow = ''; } }
 
 function picsCard(k) {
   if (!hasPics()) return '';
@@ -1709,10 +1712,14 @@ function picPump() {
   var asked = session;
   call('getPictures', ids).then(function (res) {
     if (session !== asked) return;
-    ids.forEach(function (id) {
-      if (res && res[id]) picKeep(id, 'data:image/jpeg;base64,' + res[id]);
-      else picBad[id] = 'Its file is missing from Drive.';
-    });
+    return Promise.all(ids.map(function (id) {
+      if (!(res && res[id])) { picBad[id] = 'Its file is missing from Drive.'; return null; }
+      var raw = 'data:image/jpeg;base64,' + res[id], item = list.filter(function (x) { return x.id === id; })[0], pose = null;
+      try { pose = item && item.p ? JSON.parse(item.p) : null; } catch (e) { pose = null; }
+      if (!pose) { picKeep(id, raw); return null; }
+      picShape[id] = raw;   // the shape alone, for adjusting the lines
+      return picCompose(raw, pose).then(function (src) { picKeep(id, src); }, function () { picKeep(id, raw); });
+    }));
   }, function (err) {
     ids.forEach(function (id) { picBad[id] = errMsg(err) + ' Tap Refresh to try again.'; });
   }).then(function () { picFlight = false; picPaint(); });
@@ -2012,12 +2019,23 @@ function silRender(src, det, mk) {
   c.translate(-l, -t);
   c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high';
   c.drawImage(shape, 0, 0, FW, FH);
-  W = FW; H = FH;   // the lines are drawn at full size
-  // The lines: grey body, then hidden limbs, then visible ones over them; joints last
-  var lw = Math.max(3, ch * 0.012);
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  // The joints, as fractions of the cropped picture: the lines are drawn from these (silLines), so they can be adjusted
+  var pose = det.poses.map(function (L) {
+    return L.map(function (q) { return [Math.round((q.x * FW - l) / cw * 10000) / 10000, Math.round((q.y * FH - t) / ch * 10000) / 10000, Math.round(q.v * 100) / 100]; });
+  });
+  return { cv: out, pose: pose };
+}
+/**
+ * The limb lines over a w x h picture: grey body, then hidden limbs, then visible ones over them, joints last.
+ * pose = people of 33 [x, y, visibility], x and y as fractions of the picture.
+ */
+function silLines(c, pose, w, h) {
+  var lw = Math.max(3, h * 0.012);
+  c.save();
   c.lineCap = 'round'; c.lineJoin = 'round'; c.lineWidth = lw;
-  det.poses.forEach(function (L) {
-    var pt = function (k) { return [L[k].x * W, L[k].y * H]; }, vis = function (k) { return L[k].v; };
+  (pose || []).forEach(function (L) {
+    var pt = function (k) { return [L[k][0] * w, L[k][1] * h]; }, vis = function (k) { return L[k][2]; };
     var side = function (k) { return SIL_RIGHT.indexOf(k) >= 0 ? 'right' : SIL_LEFT.indexOf(k) >= 0 ? 'left' : ''; };
     var mid = function (a, b2) { var p = pt(a), q = pt(b2); return [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]; };
     var line = function (p, q, col, al) { c.globalAlpha = al; c.strokeStyle = col; c.beginPath(); c.moveTo(p[0], p[1]); c.lineTo(q[0], q[1]); c.stroke(); };
@@ -2037,8 +2055,18 @@ function silRender(src, det, mk) {
       c.beginPath(); c.arc(p[0], p[1], lw * 0.75, 0, Math.PI * 2); c.stroke(); c.lineWidth = lw;
     });
   });
-  c.globalAlpha = 1;
-  return out;
+  c.restore();
+}
+/** The shape with its lines drawn on, as a canvas. */
+function silCompose(img, pose, mk) {
+  var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height, cv = mk(w, h), c = cv.getContext('2d');
+  c.drawImage(img, 0, 0, w, h);
+  silLines(c, pose, w, h);
+  return cv;
+}
+/** The same, from a picture's data URL, as a data URL (for the slideshow and the review). */
+function picCompose(src, pose) {
+  return rvImg(src).then(function (im) { return silCompose(im, pose, rvMk).toDataURL('image/jpeg', 0.9); });
 }
 
 /* ----- Review before sending (Dec 1, Gary: "review how it would look first before I confirm") ----- */
@@ -2097,7 +2125,13 @@ function rvWork() {
         var det = silDetect(model, cv), info = { masks: det.masks.length, max: Math.round(det.max * 100) / 100, poses: det.poses.length, w: cv.width, h: cv.height };
         var out = silRender(cv, det, rvMk);
         if (det.drawn) silTell(b, Object.assign({ what: 'outline empty, shape drawn from the pose' }, info));
-        if (out) { var u = out.toDataURL('image/jpeg', 0.86); it.sil = { src: u, w: out.width, h: out.height, b64: rvB64(u) }; it.state = 'ready'; }
+        if (out) {
+          var u = out.cv.toDataURL('image/jpeg', 0.86);
+          it.shape = { src: u, w: out.cv.width, h: out.cv.height, b64: rvB64(u) };
+          it.pose = out.pose; it.pose0 = JSON.parse(JSON.stringify(out.pose));
+          it.sil = { src: silCompose(out.cv, out.pose, rvMk).toDataURL('image/jpeg', 0.9), w: out.cv.width, h: out.cv.height };
+          it.state = 'ready';
+        }
         else { it.state = 'none'; it.use = 'photo'; it.note = 'No person found'; silTell(b, Object.assign({ what: 'no person' }, info)); }
       });
     }, function (e) {
@@ -2137,7 +2171,8 @@ function rvTile(it, num) {
     (!busy && !off && it.use === 'photo' ? '<span class="pt">Photo</span>' : '') + '</button>';
   if (!busy && it.state !== 'fail') {
     h += '<div class="acts">';
-    if (it.sil && !off) h += '<button type="button" data-rvuse="' + it.k + '">' + (it.use === 'photo' ? 'Silhouette' : add ? 'Use photo' : 'Keep photo') + '</button>';
+    if (it.sil && !off && it.use !== 'photo') h += '<button type="button" data-rvlines="' + it.k + '">Lines</button>';
+    if (it.sil && !off) h += '<button type="button" data-rvuse="' + it.k + '">' + (it.use === 'photo' ? 'Silhouette' : add ? 'Photo' : 'Keep photo') + '</button>';
     if (add) h += '<button type="button" data-rvdel="' + it.k + '">' + (off ? 'Put back' : 'Remove') + '</button>';
     h += '</div>';
   }
@@ -2171,10 +2206,12 @@ function rvConfirm() {
   b.items.forEach(function (it) {
     if (b.mode === 'add') {
       if (it.use === 'remove' || it.state === 'fail' || !it.photo) return;
-      var sil = it.use !== 'photo' && it.sil, sh = sil || it.photo;
-      recs.push({ kata: b.kata, up: picId(), w: sh.w, h: sh.h, b64: sh.b64, who: who, at: Date.now(), kind: sil ? 'sil' : 'photo' });
+      var sil = it.use !== 'photo' && it.sil && it.shape, sh = sil ? it.shape : it.photo;
+      recs.push({ kata: b.kata, up: picId(), w: sh.w, h: sh.h, b64: sh.b64, who: who, at: Date.now(), kind: sil ? 'sil' : 'photo',
+        pose: sil ? JSON.stringify(it.pose) : '', view: sil ? it.sil.src : '' });
     }
-    else if (it.use === 'sil' && it.sil) recs.push({ kata: b.kata, up: picId(), w: it.sil.w, h: it.sil.h, b64: it.sil.b64, who: who, at: Date.now(), kind: 'sil', replace: it.replace });
+    else if (it.use === 'sil' && it.sil && it.shape) recs.push({ kata: b.kata, up: picId(), w: it.shape.w, h: it.shape.h, b64: it.shape.b64, who: who, at: Date.now(), kind: 'sil', replace: it.replace,
+      pose: JSON.stringify(it.pose), view: it.sil.src });
   });
   if (!recs.length) return;
   rv = null; closeSheet(); picChip();
@@ -2195,6 +2232,122 @@ function rvConvert() {
   rvNew(kata, 'convert');
   list.forEach(function (p) { rv.items.push(rvItem({ replace: p.id })); });
   rvOpen(); rvWork();
+}
+
+/* ----- Adjust the limb lines (Dec 1, Gary: "the first image has the feet kind of crooked") ----- */
+/*
+ * A big view of the silhouette with a dot on each joint: drag one and its lines follow. The dot on the
+ * head moves the neck line. Reset goes back to where the dots were; Save keeps the change (in the review,
+ * before Add; or on a saved silhouette via setPose).
+ */
+var ED_PTS = [11, 12, 13, 14, 15, 16, 19, 20, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32];
+var ed = null;
+function edCopy(p) { return JSON.parse(JSON.stringify(p)); }
+function edOpen(o) {
+  ed = o; ed.pose = edCopy(o.pose); ed.reset = edCopy(o.reset || o.pose); ed.drag = null;
+  openSheet('<div class="grab"></div><h2 id="sheetTitle" tabindex="-1" data-focus style="outline:0">' + esc(o.title) + '</h2>' +
+    '<p>Drag a dot to move that joint; its lines follow. The dot on the head moves the neck.</p>' +
+    '<div class="edwrap"><canvas id="edCv" class="edcv" aria-label="Silhouette with joints you can drag"></canvas></div>' +
+    '<div class="btnrow rvfoot"><button type="button" class="btn" data-edreset>Reset</button><button type="button" class="btn" data-edcancel>Cancel</button>' +
+    '<button type="button" class="btn primary" data-edsave>Save</button></div>');
+  var cv = $('edCv'), img = o.img, wrap = cv.parentNode;
+  var k = Math.min((wrap.clientWidth || 320) / img.width, window.innerHeight * 0.6 / img.height), dpr = window.devicePixelRatio || 1;
+  var w = Math.max(120, Math.round(img.width * k)), h = Math.max(160, Math.round(img.height * k));
+  cv.style.width = w + 'px'; cv.style.height = h + 'px'; cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  ed.cv = cv; ed.dpr = dpr;
+  cv.addEventListener('pointerdown', edDown);
+  cv.addEventListener('pointermove', edMove);
+  cv.addEventListener('pointerup', edUp);
+  cv.addEventListener('pointercancel', edUp);
+  edDraw();
+}
+function edHandles() {
+  var out = [];
+  ed.pose.forEach(function (L, p) {
+    ED_PTS.forEach(function (k) { out.push({ p: p, k: k, x: L[k][0], y: L[k][1] }); });
+    out.push({ p: p, k: 'head', x: (L[7][0] + L[8][0]) / 2, y: (L[7][1] + L[8][1]) / 2 });
+  });
+  return out;
+}
+function edDraw() {
+  if (!ed || !ed.cv || !ed.cv.isConnected) return;
+  var cv = ed.cv, c = cv.getContext('2d'), r = 11 * ed.dpr;
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.drawImage(ed.img, 0, 0, cv.width, cv.height);
+  silLines(c, ed.pose, cv.width, cv.height);
+  edHandles().forEach(function (hd) {
+    var on = ed.drag && ed.drag.p === hd.p && ed.drag.k === hd.k;
+    c.globalAlpha = 1; c.lineWidth = 2.5 * ed.dpr;
+    c.strokeStyle = on ? '#FFD23F' : 'rgba(255,255,255,.95)'; c.fillStyle = on ? 'rgba(255,210,63,.35)' : 'rgba(0,0,0,.18)';
+    c.beginPath(); c.arc(hd.x * cv.width, hd.y * cv.height, on ? r * 1.3 : r, 0, Math.PI * 2); c.fill(); c.stroke();
+  });
+}
+function edAt(e) { var b = ed.cv.getBoundingClientRect(); return { x: (e.clientX - b.left) / b.width, y: (e.clientY - b.top) / b.height, w: b.width, h: b.height }; }
+function edDown(e) {
+  if (!ed) return;
+  var q = edAt(e), best = null, bd = Infinity;
+  edHandles().forEach(function (hd) { var dx = (hd.x - q.x) * q.w, dy = (hd.y - q.y) * q.h, d = dx * dx + dy * dy; if (d < bd) { bd = d; best = hd; } });
+  if (!best || bd > 34 * 34) return;
+  e.preventDefault();
+  try { ed.cv.setPointerCapture(e.pointerId); } catch (x) {}
+  ed.drag = { p: best.p, k: best.k, ox: q.x - best.x, oy: q.y - best.y };
+  edDraw();
+}
+function edMove(e) {
+  if (!ed || !ed.drag) return;
+  e.preventDefault();
+  var q = edAt(e), d = ed.drag, L = ed.pose[d.p];
+  var x = Math.max(0, Math.min(1, q.x - d.ox)), y = Math.max(0, Math.min(1, q.y - d.oy));
+  if (d.k === 'head') {
+    var hx = (L[7][0] + L[8][0]) / 2, hy = (L[7][1] + L[8][1]) / 2;
+    [7, 8].forEach(function (k) { L[k][0] += x - hx; L[k][1] += y - hy; });
+  }
+  else { L[d.k][0] = x; L[d.k][1] = y; }
+  edDraw();
+}
+function edUp() { if (ed && ed.drag) { ed.drag = null; edDraw(); } }
+function edSave() {
+  if (!ed) return;
+  var o = ed, btn = document.querySelector('[data-edsave]');
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  Promise.resolve(o.save(edCopy(o.pose))).then(function () { if (ed === o) ed = null; }, function (e) {
+    if (btn) { btn.disabled = false; btn.textContent = 'Save'; }
+    toast('Lines not saved: ' + errMsg(e), true);
+  });
+}
+/** From the review: adjust one silhouette before it's added. */
+function rvLines(it) {
+  rvImg(it.shape.src).then(function (img) {
+    var add = rv.mode === 'add', n = add ? picsOf(rv.kata).length + pqFor(rv.kata) : 0, num = 0;
+    rv.items.some(function (x, i) { if (add ? x.use !== 'remove' && x.state !== 'fail' : true) n++; if (x === it) { num = add ? n : i + 1; return true; } return false; });
+    edOpen({ img: img, pose: it.pose, reset: it.pose0, title: 'Movement ' + num + ' · adjust lines', back: rvOpen,
+      save: function (pose) {
+        it.pose = pose;
+        return picCompose(it.shape.src, pose).then(function (src) { it.sil.src = src; rvOpen(); });
+      } });
+  });
+}
+/** From Edit: adjust a saved silhouette's lines. */
+function picLines(id) {
+  var kata = state.kata, list = picsOf(kata), p = list.filter(function (x) { return x.id === id; })[0], pose = null;
+  if (!p || !p.p) return;
+  try { pose = JSON.parse(p.p); } catch (e) { return; }
+  var num = list.indexOf(p) + 1;
+  var get = picShape[id] ? Promise.resolve(picShape[id]) : call('getPictures', [id]).then(function (res) {
+    if (!res || !res[id]) throw new Error('Its file is missing from Drive');
+    return (picShape[id] = 'data:image/jpeg;base64,' + res[id]);
+  });
+  get.then(rvImg).then(function (img) {
+    edOpen({ img: img, pose: pose, title: 'Movement ' + num + ' · adjust lines', back: openPics,
+      save: function (np) {
+        return call('setPose', id, JSON.stringify(np)).then(function (res) {
+          return picCompose(picShape[id], np).then(function (src) {
+            picKeep(id, src); pic.shown = null;
+            picSet(kata, res.list); openPics(); toast('Lines saved');
+          });
+        });
+      } });
+  }, function (e) { toast('Couldn’t open the lines: ' + errMsg(e), true); });
 }
 
 /* Adding pictures: each photo is shrunk to a JPEG on the phone, then sent. */
@@ -2242,7 +2395,7 @@ function picShrink(file, max, q) {
  * 3. If that doesn't work either: in small pieces through the address route (slow, but always works).
  */
 function picSend(kata, up, shot, say) {
-  var whole = [kata, up, 0, shot.w, shot.h, '', shot.b64, '', shot.replace || '', shot.kind || ''];
+  var whole = [kata, up, 0, shot.w, shot.h, '', shot.b64, '', shot.replace || '', shot.kind || '', shot.pose || ''];
   if (!useScriptRoute) {
     return request('addPicture', whole).then(function (params) { return viaFetch(params, 45000); }).catch(function (e) {
       if (!e || !e.network) throw e;
@@ -2279,7 +2432,7 @@ function picParts(kata, up, shot, say, size) {
   };
   return Promise.all([worker(), worker(), worker()]).then(function () {
     sstore('kt.picpart', String(size));
-    return request('addPicture', [kata, up, n, shot.w, shot.h, '', '', key, shot.replace || '', shot.kind || '']).then(viaScript).catch(function (e) {
+    return request('addPicture', [kata, up, n, shot.w, shot.h, '', '', key, shot.replace || '', shot.kind || '', shot.pose || '']).then(viaScript).catch(function (e) {
       if (e && e.fromSheet) throw e;
       return picAsk(up, 4).then(function (res) { if (res) return res; throw new Error('Can’t reach the sheet. Check your connection and try again.'); });
     });
@@ -2389,7 +2542,9 @@ function picRun() {
     return picSend(rec.kata, rec.up, rec, function (f) { pq.frac = f; picChip(); }).then(function (res) { return { rec: rec, res: res }; });
   }).then(function (o) {
     if (o) {
-      picKeep(o.rec.up, 'data:image/jpeg;base64,' + std64(o.rec.b64));
+      var raw = 'data:image/jpeg;base64,' + std64(o.rec.b64);
+      picKeep(o.rec.up, o.rec.view || raw);
+      if (o.rec.pose) picShape[o.rec.up] = raw;
       if (state.data && state.data.pictures) { state.data.pictures[o.rec.kata] = o.res.list; cacheData(); }
       pq.done++; pq.sentTo[o.rec.kata] = (pq.sentTo[o.rec.kata] || 0) + 1;
     }
@@ -2473,6 +2628,7 @@ function openPics() {
       return head + '<input class="inp" data-piccap="' + id + '" maxlength="120" placeholder="Caption (optional)" value="' + esc(p.cap) + '" aria-label="Caption for movement ' + (i + 1) + '">' +
         '<div class="acts"><button type="button" class="pic-ib" data-picmv="-1" data-pid="' + id + '" aria-label="Move movement ' + (i + 1) + ' up"' + (i === 0 ? ' disabled' : '') + '>' + ICON.up + '</button>' +
         '<button type="button" class="pic-ib" data-picmv="1" data-pid="' + id + '" aria-label="Move movement ' + (i + 1) + ' down"' + (i === list.length - 1 ? ' disabled' : '') + '>' + ICON.down + '</button>' +
+        (p.p ? '<button type="button" class="pbtn" style="min-height:34px;padding:0 10px" data-piclines="' + id + '" aria-label="Adjust the lines of movement ' + (i + 1) + '">Lines</button>' : '') +
         '<button type="button" class="pic-ib end" data-picdel="' + id + '" aria-label="Remove movement ' + (i + 1) + '">' + ICON.trash + '</button></div></div>';
     }).join('') + '</div><div class="btnrow" style="margin-top:10px">' +
     (list.some(function (p) { return p.k !== 's'; }) ? '<button type="button" class="btn" data-rvconvert>Make silhouettes</button>' : '') +
@@ -3449,6 +3605,11 @@ document.addEventListener('click', function (e) {
     if (rv) { rv.err = ''; rv.items.forEach(function (it) { if (it.note === 'Photo only') { it.state = 'wait'; it.use = 'sil'; it.note = ''; } }); rvPaint(); rvWork(); }
   }
   else if (d.rvconvert !== undefined) { rvConvert(); }
+  else if (d.rvlines) { var rl2 = rvFind(d.rvlines); if (rl2 && rl2.shape) rvLines(rl2); }
+  else if (d.piclines) { picLines(d.piclines); }
+  else if (d.edsave !== undefined) { edSave(); }
+  else if (d.edcancel !== undefined) { var eb = ed && ed.back; ed = null; if (eb) eb(); }
+  else if (d.edreset !== undefined) { if (ed) { ed.pose = edCopy(ed.reset); edDraw(); } }
   else if (d.pqchip !== undefined) {
     if (rv) { rvOpen(); return; }
     var qk = pq.list.length && pq.list[0].kata;
