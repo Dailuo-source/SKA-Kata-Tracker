@@ -67,7 +67,7 @@ The page is on GitHub Pages (not served by Apps Script) because multi-account ph
 - Grid: tap steps blank → L → K → P; edits outlined until one **Save** (Undo after). Filters remembered as `kt.grid`. Family = name without trailing Shodan/Nidan/…/Dai/Sho.
 - Kata tab: **Solo**, then **Multi-person**, then **Weapon**, each grouped by Learned at (else rank).
 - Opens from cache `kt.data` (only for the same signed-in person); sign-out drops all but the kata list. Old `kt.pin` is wiped on load. Screens and panels are history steps.
-- **Kata pictures**: a **Movements** card on a kata's page (moderators and up), above the status tiles; it folds (`kt.picopen`). One picture at a time with its number in a red badge, "3 of 21 · caption", arrows / swipe / arrow keys, Play (3 s a picture) and full screen (a history step). Pictures load three at a time through the script and stay in memory only. Instructors and admins get **Add pictures** (several at once go in file-name order; each is shrunk to a JPEG on the phone, 1280 px, or 1080 px on the address route) and **Edit** (caption, up/down, remove with a second tap). Sending: one POST where fetch works; otherwise a POST without reading the reply then `picDone`, and failing that small pieces through the address route (piece size halves if an address is too long; `kt.picpart`/`kt.picpost` in sessionStorage).
+- **Kata pictures**: a **Movements** card on a kata's page (moderators and up), above the status tiles; it folds (`kt.picopen`). One picture at a time with its number in a red badge, "3 of 21 · caption", arrows / swipe / arrow keys, Play (3 s a picture) and full screen (a history step). Pictures load three at a time through the script and stay in memory only. Instructors and admins get **Add pictures** (a button, `data-picadd`; the file field is one `#picFile` on `<body>` made by `picInput`, never inside the redrawn page, and the kata is remembered as `pic.addKata` when tapped; the come-back refresh is skipped for 2 min after opening the picker (`pic.picking`); `picAdd` always says why it stopped and reports it once to Executions; several at once go in file-name order; each is shrunk to a JPEG on the phone, 1280 px, or 1080 px on the address route) and **Edit** (caption, up/down, remove with a second tap). Sending: one POST where fetch works; otherwise a POST without reading the reply then `picDone`, and failing that small pieces through the address route (piece size halves if an address is too long; `kt.picpart`/`kt.picpost` in sessionStorage).
 - Planner link: `?kata=<name>&from=planner` opens that kata (sign-in if needed) with "Back to the lesson plan".
 
 ## Changing things
@@ -92,7 +92,7 @@ The page is on GitHub Pages (not served by Apps Script) because multi-account ph
 | File | Lines | What's in it |
 |---|---|---|
 | `Code.gs` | 1386 | entry (`doGet`, `doPost`, `run_`, `dispatch_`); security (`sha256Hex_`, `hmacHex_`, `codeHash_`, `checkClock_`, `failGate_`, `newSession_`, `signIn_`, `session_`); temp password (`passwordOn_`, `signInPassword_`, `setPassword_`); levels (`rank_`, `need_`, `isMod_`, `isAdmin_`, `visibleNames_`); actions (`getData_`, `requestChange_`, `withdrawRequest_`, `requestLink_`, `saveStatus_`, `saveMany_`, `decide_`, `undoDecision_`, `setLevel_`, `makeCode_`, `removeCode_`, `addPerson_`, `removeFamily_`); reads (`readLog_`, `readKata_`, `readMembers_`, `readProgress_`, `readAccess_`, `readRequests_`, `getSettings_`); `kataSummary_`; `syncProgress_`; menu (`onOpen`, `menuMakeCode_`, `menuSignOutAll_`, `menuPlannerKey_`); `plannerMembers_`, `plannerKey_`; `clientLog_`; pictures (`picsRoot_`, `picFile_`, `readPictures_`, `picturesByKata_`, `picPart_`, `picDone_`, `addPicture_`, `getPictures_`, `picRenumber_`, `orderPictures_`, `captionPicture_`, `removePicture_`, `menuPictures_`) |
-| `web/index.html` | 3201 | CSS (~14–488), markup (~490–510), main `<script>` (~511–3088), then the motion pack |
+| `web/index.html` | 3240 | CSS (~14–488), markup (~490–510), main `<script>` (~511–3127), then the motion pack |
 
 Inside the `index.html` script, search for:
 - Transport: `request`, `call`, `viaFetch`, `viaScript`, `scriptGet`, `report`
@@ -110,12 +110,13 @@ Inside the `index.html` script, search for:
 - Sign-in: `signInForm`, `submitSignIn`, `saveSession`, `signOut`, `openAccount`
 - Panels: `openSheet`, `closeSheet`, `openChooser`, `askChange`, `save`, `toast`, `backToPlanner`
 - Motion: `motionOn`, `foldSnap`, `foldPlay`, `foldBox`, `foldPanel`, `slideOpen`, `slideShut`, `panelOpen`, `panelShut`, `riseBelowSwitch`, `picTurn`, `picRowsSnap`, `picRowsPlay`
-- Kata pictures: `pic` (state), `hasPics`, `picsOf`, `picsCard`, `picPaint`, `picPump`, `picGo`, `picPlayToggle`, `picFull`, `picShrink`, `picSend`, `picBlind`, `picAsk`, `picParts`, `picAdd`, `openPics`, `picMove`, `picCaption`, `picRemove`, `picSet`
+- Kata pictures: `pic` (state), `picInput`, `hasPics`, `picsOf`, `picsCard`, `picPaint`, `picPump`, `picGo`, `picPlayToggle`, `picFull`, `picShrink`, `picSend`, `picBlind`, `picAsk`, `picParts`, `picAdd`, `openPics`, `picMove`, `picCaption`, `picRemove`, `picSet`
 - Ticking several: `bulk`, `bulkCtx`, `cbx`, `selBar`, `bulkToggle`, `renderBulk`, `bulkAsk`, `saveChanges` (shared with `gSave`)
 
 ## Status
 - Working: all screens, per-person access codes with four levels, requests and approvals, Readiness, phone fallback route, Lesson Planner link, Add member, ticking several rows to set one status. Script version 18 (2026-11-23).
 - Built, not live yet: dojo website sign-in (Code.gs deployed as v17; dormant until `WIX_KEY` exists).
+- Dec 1: Gary picked photos on his phone and **nothing happened** (no rows, Drive folder untouched). Cause found in the code: the file field sat inside the Movements card, and coming back from the gallery the page refreshed and redrew the card, so the photos went to a removed field. Fixed (page only): the field now lives on `<body>`. Not yet confirmed on his phone.
 - Live, not yet tried by a person: **kata pictures** (Nov 23). Code.gs is deployed as script version 18, the Drive permission is granted and the pictures folder exists (`PICS_FOLDER` set). Checked: the live script answers and gives signed-out callers no `pictures`. Adding, viewing, reordering and removing pictures have not been tried in a browser or on a phone (syntax and lint checked; the script's picture functions run against a stand-in sheet). A later Code.gs change that needs a new Google permission must be approved **before** it is deployed (run any sheet menu item), or the live tracker stops answering until it is.
 - Open, in order: (1) Gary: the Wix steps in `wix/SETUP.md` (his Wix role needs Edit Site, or the owner helps); (2) everyone with a level connects their website account; (3) point the Lesson Planner's tracker links (`KATA_SITE`) at the Wix Kata Tracker page (it passes `?kata`/`?add` through), since most people won't have the phone app; (4) **remove access codes and the TEMPORARY PASSWORD completely**: `signIn_`, `signInPassword_`, `makeCode_`, `removeCode_`, `menuMakeCode_`, code columns/UI, the code branch in `session_`, `connectWix_` and the page's code form; (5) move to Cloudflare Pages before the phone app is shared (update `TRACKER` in the two Wix page files too).
 
@@ -126,7 +127,7 @@ Inside the `index.html` script, search for:
 Steps only Gary can do (App Atlas shows these as his to-dos). One line each; delete a line once it's done.
 
 - [ ] Look at the new motion: folds sliding (Movements, Overview's Currently learning, Readiness's Kata to focus on; Grid filters on a computer) and pictures sliding; say if any is too slow, too quick or jumps
-- [ ] Kata pictures: try it on the phone (add a few to one kata, reorder, caption, remove), then add each kata's movements
+- [ ] Kata pictures: close and reopen the tracker on the phone first (to get the fixed page), then (add a few to one kata, reorder, caption, remove), then add each kata's movements
 - [ ] Do the Wix steps in wix/SETUP.md
 - [ ] Everyone with a level connects their dojo website account
 - [ ] Point the Lesson Planner's tracker links at the Wix Kata Tracker page
@@ -141,11 +142,11 @@ Steps only Gary can do (App Atlas shows these as his to-dos). One line each; del
 - **Kata pictures**: the next/previous movement slides in from its side with the number popping (`picTurn`), a picture that has just loaded fades in (`pic.shown` stops a redraw from fading it again), full screen eases in and out, and in Edit the rows glide to their new places and a removed row slides off (`picRowsSnap`/`picRowsPlay`). All of it is off when `MP.on` is false (reduced motion).
 
 ## Changelog (latest first, keep about 5 lines)
+- 2026-12-01: Add pictures fixed: the photo picker's field lives outside the redrawn page (coming back from the gallery used to drop the photos); no refresh right after picking; every stop says why and is reported to Executions (page only)
 - 2026-11-23: Motion brought in line with the recent apps: folds slide open and shut, whose-kata switch only moves what changed, pictures slide between movements, Edit rows glide (page only, not tried in a browser)
 - 2026-11-23: Deployed Code.gs as script version 18 (kata pictures) after granting the Drive permission; pictures folder made
 - 2026-11-23: Kata pictures: a numbered slideshow per kata (moderators and up see it; instructors and admins add, reorder, caption, remove)
 - 2026-11-12: Deployed Code.gs as script version 17 (dojo website sign-in, Phone app switch, Ask for more access)
-- 2026-11-12: Motion pack: panels and toasts rise and slip away, new screens rise in, new rows rise in. no service worker
 
 ## Working efficiently
 - Find code with search first, then read only the relevant lines. Don't read index.html top to bottom.

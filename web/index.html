@@ -1562,7 +1562,30 @@ function kataDetail() {
  * Pictures are private files in Gary's Drive, fetched through the script a few at a time and kept
  * in memory only (dropped on sign-out).
  */
-var pic = { kata: null, i: 0, play: false, full: false, busy: false, timer: null, confirm: null, shown: null, open: recall('kt.picopen') !== '0' };
+var pic = { kata: null, i: 0, play: false, full: false, busy: false, timer: null, confirm: null, shown: null, addKata: null, picking: 0, open: recall('kt.picopen') !== '0' };
+/*
+ * The photo picker's file field lives on <body>, outside the page that render() redraws.
+ * (Nov 30 bug: it used to sit inside the Movements card. Coming back from the gallery, the
+ * page refreshed and redrew the card, and Android handed the photos to the old, removed
+ * field, so nothing happened.) The kata is remembered when Add pictures is tapped.
+ */
+function picInput() {
+  var f = $('picFile');
+  if (f) return f;
+  f = document.createElement('input');
+  f.type = 'file'; f.id = 'picFile'; f.accept = 'image/*'; f.multiple = true;
+  f.setAttribute('aria-hidden', 'true'); f.tabIndex = -1;
+  f.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0';
+  f.addEventListener('change', function (e) {
+    e.stopPropagation();
+    var files = Array.prototype.slice.call(f.files || []);
+    f.value = '';
+    pic.picking = 0;
+    if (files.length) picAdd(files, pic.addKata);
+  });
+  document.body.appendChild(f);
+  return f;
+}
 var picCache = {}, picKeys = [], picBad = {}, picFlight = false, picTouch = null;
 var PIC_LIMIT = 150;
 function hasPics() { return isMod() && !!(state.data && state.data.pictures); }
@@ -1582,7 +1605,7 @@ function picsCard(k) {
   if (pic.kata !== k.name) { picStop(); pic.kata = k.name; pic.i = 0; pic.full = false; }
   pic.i = Math.max(0, Math.min(pic.i, list.length - 1));
   var tools = edit ? (list.length ? '<button type="button" class="pbtn" data-picedit>Edit</button>' : '') +
-    '<label class="pbtn' + (pic.busy ? ' dis' : '') + '">' + ICON.plus + 'Add pictures<input type="file" id="picFile" accept="image/*" multiple hidden></label>' : '';
+    '<button type="button" class="pbtn' + (pic.busy ? ' dis' : '') + '" data-picadd' + (pic.busy ? ' disabled' : '') + '>' + ICON.plus + 'Add pictures</button>' : '';
   if (!list.length) {
     return '<section class="card pics"><div class="hd"><span class="fold" style="cursor:default">Movements</span>' + tools + '</div>' +
       '<p class="hint" style="margin:0">No pictures yet. Add one for each movement. They’re numbered 1, 2, 3… in order, and several picked together go in file-name order.</p></section>';
@@ -1817,10 +1840,20 @@ function picParts(kata, up, shot, say, size) {
   });
 }
 
-function picAdd(files) {
-  var kata = state.kata;
-  var list = Array.prototype.slice.call(files || []).filter(function (f) { return /^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(f.name); });
-  if (!kata || !list.length || pic.busy || !state.data.pictures) return;
+function picAdd(files, forKata) {
+  var kata = forKata || state.kata;
+  var all = Array.prototype.slice.call(files || []);
+  // Some phones give a picked photo no type: let picShrink decide whether it can read it.
+  var list = all.filter(function (f) { return !f.type || /^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(f.name || ''); });
+  var why = !all.length ? '' : !kata ? 'Open a kata first, then add its pictures.' : !list.length ? 'Those files aren’t pictures.' :
+    pic.busy ? 'Still adding the last pictures. Wait for that to finish.' : !(state.data && state.data.pictures) ? 'Pictures aren’t ready yet. Tap Refresh and try again.' : '';
+  if (why) {
+    toast(why, true);
+    report({ stage: 'picAdd', why: why, n: all.length, types: all.slice(0, 3).map(function (f) { return (f.type || '?') + ' ' + Math.round((f.size || 0) / 1024) + 'KB'; }).join(', ') });
+    return;
+  }
+  if (!list.length) return;
+  toast('Getting ' + (list.length === 1 ? 'the picture' : list.length + ' pictures') + ' ready…');
   var start = picsOf(kata).length;
   if (start + list.length > PIC_LIMIT) { toast('A kata can have up to ' + PIC_LIMIT + ' pictures. ' + kata + ' has ' + start + '.', true); return; }
   list.sort(function (a, b) { return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }); });
@@ -1851,6 +1884,7 @@ function picAdd(files) {
     else toast('Couldn’t read ' + (skipped === 1 ? 'that picture.' : 'those pictures.'), true);
   }).catch(function (err) {
     pic.busy = false; render();
+    report({ stage: 'picAdd', err: errMsg(err), added: added, route: useScriptRoute ? 'script' : 'fetch' });
     if (/^SIGNED_OUT/.test((err && err.message) || '') && session) { signOut(true, errMsg(err)); return; }
     toast((added ? 'Added ' + added + ', then stopped: ' : 'Not added: ') + errMsg(err), true);
   });
@@ -2840,6 +2874,11 @@ document.addEventListener('click', function (e) {
   else if (d.rkata) { rd.kata = rd.kata === d.rkata ? null : d.rkata; if (rd.kata) rd.focus = true; render(); }
   else if (d.rfocus !== undefined) { var was = rd.focus || !!rd.kata; rd.focus = !was; if (was) rd.kata = null; render(); }
   else if (d.rclear) { rd[d.rclear] = null; render(); }
+  else if (d.picadd !== undefined) {
+    if (pic.busy) { toast('Still adding the last pictures. Wait for that to finish.', true); return; }
+    pic.addKata = state.kata; pic.picking = Date.now();
+    picInput().click();
+  }
   else if (d.picgo) { picStop(); picGo(+d.picgo); }
   else if (d.picplay !== undefined) { picPlayToggle(); }
   else if (d.picfull !== undefined) { picFull(!pic.full); }
@@ -2956,7 +2995,6 @@ document.addEventListener('submit', function (e) {
 
 document.addEventListener('change', function (e) {
   var t = e.target;
-  if (t.id === 'picFile') { picAdd(t.files); t.value = ''; return; }
   if (t.dataset && t.dataset.piccap) { picCaption(t.dataset.piccap, t.value); return; }
   if (t.dataset && t.dataset.phoneapp) {
     var name = t.dataset.phoneapp, on = t.checked, p = personByName(name);
@@ -3003,6 +3041,7 @@ document.addEventListener('pointerdown', function (e) {
 
 // Moderators coming back to the app see new requests without pressing Refresh.
 document.addEventListener('visibilitychange', function () {
+  if (pic.picking && Date.now() - pic.picking < 120000) return;   // back from the photo picker: leave the page alone
   if (document.visibilityState === 'visible' && Date.now() - lastLoad > 30000) load();
 });
 
