@@ -158,7 +158,7 @@ button.st svg{width:14px;height:14px}
 .opt .sw{width:32px;height:32px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:800}
 .opt .cur-l{margin-left:auto;font-size:12.5px;color:var(--muted)}
 .ferr{color:var(--red-d);font-size:13px;font-weight:700;min-height:18px;margin:2px 0 6px}
-.float{position:fixed;left:12px;right:12px;bottom:calc(var(--tabh) + 14px + var(--bulkh,0px) + env(safe-area-inset-bottom));z-index:45;max-width:616px;margin:0 auto;background:var(--ink);color:#fff;border-radius:20px;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+.float{position:fixed;left:12px;right:12px;bottom:calc(var(--tabh) + 14px + var(--bulkh,0px) + var(--pqh,0px) + env(safe-area-inset-bottom));z-index:45;max-width:616px;margin:0 auto;background:var(--ink);color:#fff;border-radius:20px;box-shadow:0 8px 24px rgba(0,0,0,.25)}
 .confirm{padding:12px 14px;display:flex;flex-direction:column;gap:10px}
 .confirm .q{font-size:15px;font-weight:800;line-height:1.35}
 .confirm .btn{border-color:#5E5E5E;background:transparent;color:#fff}
@@ -278,7 +278,7 @@ body.wide main{padding:14px 20px calc(32px + var(--bulkh,0px))}
    already has its own big heading, so the bar drops the "Kata Tracker" label. */
 body.wide main,body.wide main.full{max-width:none}
 body.wide.framed .dnav .b2{display:none}
-body.wide .float{bottom:calc(16px + var(--bulkh,0px))}
+body.wide .float{bottom:calc(16px + var(--bulkh,0px) + var(--pqh,0px))}
 body.wide .chips.scroll{flex-wrap:wrap;overflow:visible;margin:0;padding:0}
 
 /* Overview, Members, Grid and Readiness */
@@ -460,6 +460,7 @@ body:not(.wide) .rrow .miss{grid-column:1/-1;padding-left:22px}
 .pbox{display:flex;flex-direction:column;gap:6px}
 .pstage{position:relative;width:100%;margin:0 auto;aspect-ratio:3/4;background:#111;border-radius:14px;overflow:hidden;touch-action:pan-y;-webkit-user-select:none;user-select:none}
 .pstage img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block}
+.pstage .pwait,.pstage img{will-change:transform}
 .pnum{position:absolute;top:8px;left:8px;min-width:40px;height:40px;padding:0 10px;border-radius:20px;background:var(--red);color:#fff;font-family:var(--f-d);font-size:22px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,.35)}
 .pwait{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#C4C4C4;font-weight:700;font-size:13px;text-align:center;padding:0 54px}
 .parr{position:absolute;top:calc(50% - 22px);width:44px;height:44px;border-radius:50%;border:0;background:rgba(0,0,0,.45);color:#fff;display:flex;align-items:center;justify-content:center;padding:0}
@@ -485,6 +486,15 @@ body:not(.wide) .rrow .miss{grid-column:1/-1;padding-left:22px}
 .prow .acts{grid-column:3;display:flex;align-items:center;gap:8px}
 .prow .acts .end{margin-left:auto}
 .prow .pic-ib{width:34px;height:34px}
+/* Pictures being sent in the background: a small chip on every screen */
+.pqchip{position:fixed;right:12px;bottom:calc(var(--tabh) + 12px + var(--bulkh,0px) + env(safe-area-inset-bottom));z-index:44;display:flex;align-items:center;gap:8px;min-height:38px;max-width:calc(100vw - 24px);padding:0 14px 0 10px;border:0;border-radius:19px;background:var(--ink);color:#fff;font-size:13px;font-weight:800;box-shadow:0 6px 18px rgba(0,0,0,.25);overflow:hidden}
+body.wide .pqchip{bottom:calc(16px + var(--bulkh,0px))}
+.pqchip .ring{width:20px;height:20px;flex:none;border-radius:50%;border:2.5px solid rgba(255,255,255,.3);border-top-color:#fff;animation:pqspin 1s linear infinite}
+.pqchip.paused .ring{animation:none;border-color:#F2B8C0}
+.pqchip .bar{position:absolute;left:0;bottom:0;height:3px;background:var(--red);transition:width .4s}
+.pqchip .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@keyframes pqspin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.pqchip .ring{animation:none}}
 </style>
 </head>
 <body>
@@ -1058,7 +1068,7 @@ function publicData(d) {
 }
 function signOut(quiet, msg) {
   session = null; store('kt.session', null); sstore('kt.session', null);
-  picClear();
+  picClear(); pqWipe();
   state.data = publicData(state.data); cacheData();
   state.tab = 'kata'; state.member = null; state.kata = null; state.who = null;
   hideSheet(); render();
@@ -1605,16 +1615,18 @@ function picsCard(k) {
   if (pic.kata !== k.name) { picStop(); pic.kata = k.name; pic.i = 0; pic.full = false; }
   pic.i = Math.max(0, Math.min(pic.i, list.length - 1));
   var tools = edit ? (list.length ? '<button type="button" class="pbtn" data-picedit>Edit</button>' : '') +
-    '<button type="button" class="pbtn' + (pic.busy ? ' dis' : '') + '" data-picadd' + (pic.busy ? ' disabled' : '') + '>' + ICON.plus + 'Add pictures</button>' : '';
+    '<button type="button" class="pbtn" data-picadd>' + ICON.plus + 'Add pictures</button>' : '';
+  var waiting = pqFor(k.name), wtag = waiting ? ' · ' + waiting + ' sending' : '';
   if (!list.length) {
     return '<section class="card pics"><div class="hd"><span class="fold" style="cursor:default">Movements</span>' + tools + '</div>' +
-      '<p class="hint" style="margin:0">No pictures yet. Add one for each movement. They’re numbered 1, 2, 3… in order, and several picked together go in file-name order.</p></section>';
+      '<p class="hint" style="margin:0">' + (waiting ? waiting + (waiting === 1 ? ' picture is' : ' pictures are') + ' on the way. You can leave this page; they keep sending.' :
+      'No pictures yet. Add one for each movement. They’re numbered 1, 2, 3… in order, and several picked together go in file-name order.') + '</p></section>';
   }
   var html = '<section class="card pics"><div class="hd"><button type="button" class="fold" data-picfold aria-expanded="' + pic.open + '">' + (pic.open ? ICON.up : ICON.down) +
-    'Movements<span class="tag soft">' + list.length + (list.length === 1 ? ' picture' : ' pictures') + '</span></button>' + tools + '</div>';
+    'Movements<span class="tag soft">' + list.length + (list.length === 1 ? ' picture' : ' pictures') + wtag + '</span></button>' + tools + '</div>';
   if (!pic.open) return html + '</section>';
   return html + '<div class="pbox' + (pic.full ? ' full' : '') + '" id="picBox">' +
-    '<div class="pstage" id="picStage"><div class="pwait" id="picWait"></div><img id="picImg" alt="" hidden>' +
+    '<div class="pstage" id="picStage"><div class="pwait" id="picWait"></div><img id="picImg" alt="" hidden><img id="picPeek" alt="" aria-hidden="true" hidden>' +
     '<span class="pnum" id="picNum"></span>' +
     '<button type="button" class="parr l" data-picgo="-1" aria-label="Previous movement">' + ICON.back + '</button>' +
     '<button type="button" class="parr r" data-picgo="1" aria-label="Next movement">' + ICON.go + '</button></div>' +
@@ -1665,10 +1677,11 @@ function picPaint() {
 function picPump() {
   if (picFlight || !hasPics() || !state.kata || state.tab !== 'kata') return;
   if (!$('picImg') && !document.querySelector('img[data-pthumb]')) return;
-  var list = picsOf(state.kata), ids = [];
-  for (var n = 0; n < list.length && ids.length < 3; n++) {
-    var p = list[(pic.i + n) % list.length];
-    if (!picCache[p.id] && !picBad[p.id]) ids.push(p.id);
+  var list = picsOf(state.kata), ids = [], order = [pic.i, pic.i + 1, pic.i - 1];
+  for (var n = 2; n < list.length; n++) order.push(pic.i + n);
+  for (var o = 0; o < order.length && ids.length < 3; o++) {
+    var p = list[(order[o] + list.length) % list.length];
+    if (p && !picCache[p.id] && !picBad[p.id] && ids.indexOf(p.id) === -1) ids.push(p.id);
   }
   if (!ids.length) return;
   picFlight = true;
@@ -1687,22 +1700,45 @@ function picPump() {
 function picGo(d) {
   var list = picsOf(state.kata);
   var n = Math.max(0, Math.min(list.length - 1, pic.i + d));
-  if (!list.length || n === pic.i) { picPaint(); return; }
-  pic.i = n;
+  if (!list.length || n === pic.i) { picNudge(d); return; }
   delete picBad[list[n].id];   // landing on one that failed tries it again
-  picTurn(d);
+  picSlide(n, 0);
 }
-/** Shows the movement pic.i is now on, sliding in from the side it came from. */
-function picTurn(dir) {
-  var list = picsOf(state.kata), p = list[pic.i];
-  if (p && picCache[p.id]) pic.shown = p.id;   // the slide is its entrance; no extra fade
+/*
+ * Movement to movement is a slide, like turning a page sideways: the picture on show moves out
+ * and the next one comes in beside it (no fade). dx = where a finger has already dragged them to.
+ */
+function picFace() { var im = $('picImg'); return im && !im.hidden ? im : $('picWait'); }
+function picSlide(n, dx) {
+  var st = $('picStage'), list = picsOf(state.kata), p = list[n];
+  if (!st || !p) { pic.i = n; picPaint(); return; }
+  var dir = n > pic.i ? 1 : -1, W = st.clientWidth || 300, cur = picFace();
+  var old = motionOn() && cur ? cur.cloneNode(true) : null;
+  if (old) {
+    old.removeAttribute('id'); old.hidden = false; old.setAttribute('aria-hidden', 'true');
+    old.style.transform = 'translateX(' + dx + 'px)';
+    st.insertBefore(old, $('picNum'));
+  }
+  picPeekOff();
+  pic.i = n;
+  if (picCache[p.id]) pic.shown = p.id;   // the slide is its entrance: no fade as well
   picPaint();
-  if (!motionOn() || !$('picImg')) return;
-  var from = { opacity: 0, transform: 'translateX(' + (dir < 0 ? -40 : 40) + 'px)' }, to = { opacity: 1, transform: 'none' };
-  [$('picImg'), $('picWait')].forEach(function (e) { e.animate([from, to], { duration: FOLD_MS, easing: FOLD_EASE }); });
-  $('picNum').animate([{ transform: 'scale(.55)', opacity: .3 }, { transform: 'none', opacity: 1 }], { duration: FOLD_MS, easing: FOLD_EASE });
-  $('picCap').animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, easing: 'ease-out' });
+  var inc = picFace();
+  [inc, $('picImg')].forEach(function (e) { if (e) { e.style.transform = ''; if (e.getAnimations) e.getAnimations().forEach(function (a) { a.cancel(); }); } });
+  if (!old) return;
+  var opt = { duration: FOLD_MS, easing: FOLD_EASE };
+  var a = old.animate([{ transform: 'translateX(' + dx + 'px)' }, { transform: 'translateX(' + (-dir * W) + 'px)' }], opt);
+  a.onfinish = a.oncancel = function () { old.remove(); };
+  inc.animate([{ transform: 'translateX(' + (dir * W + dx) + 'px)' }, { transform: 'none' }], opt);
+  $('picNum').animate([{ transform: 'scale(.8)' }, { transform: 'none' }], opt);
 }
+/** At the first or last movement the picture gives a little and springs back. */
+function picNudge(d) {
+  var e = picFace();
+  if (!e || !motionOn()) return;
+  e.animate([{ transform: 'none' }, { transform: 'translateX(' + (-d * 18) + 'px)' }, { transform: 'none' }], { duration: 300, easing: 'ease-out' });
+}
+function picPeekOff() { var k = $('picPeek'); if (k) { k.hidden = true; k.style.transform = ''; k.removeAttribute('src'); } }
 function picPlayToggle() {
   if (pic.play) { picStop(); picPaint(); return; }
   var list = picsOf(state.kata);
@@ -1715,7 +1751,7 @@ function picPlayToggle() {
     if (pic.i >= l.length - 1) { picStop(); picPaint(); return; }
     var next = l[pic.i + 1];
     if (!picCache[next.id] && !picBad[next.id]) return;   // wait for the next one to arrive
-    pic.i++; picTurn(1);
+    picSlide(pic.i + 1, 0);
   }, 3000);
   picPaint();
 }
@@ -1736,15 +1772,54 @@ function picFullOff() {
   if (motionOn() && $('picStage')) $('picStage').animate([{ opacity: .2, transform: 'scale(1.06)' }, { opacity: 1, transform: 'none' }], { duration: 320, easing: FOLD_EASE });
 }
 
+/* Swiping: the picture follows the finger with the next one peeking in beside it; let go past a
+   quarter of the width (or flick) to move on, otherwise it springs back. */
 document.addEventListener('touchstart', function (e) {
-  picTouch = e.touches.length === 1 && e.target.closest && e.target.closest('#picStage') ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
-}, { passive: true });
-document.addEventListener('touchend', function (e) {
-  if (!picTouch) return;
-  var c = e.changedTouches[0], dx = c.clientX - picTouch.x, dy = c.clientY - picTouch.y;
   picTouch = null;
-  if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.5) { picStop(); picGo(dx < 0 ? 1 : -1); }
+  if (e.touches.length !== 1 || !e.target.closest || !e.target.closest('#picStage') || e.target.closest('.parr')) return;
+  picTouch = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), dx: 0, on: false, side: 0 };
 }, { passive: true });
+document.addEventListener('touchmove', function (e) {
+  var g = picTouch, st = $('picStage');
+  if (!g || !st) return;
+  var dx = e.touches[0].clientX - g.x, dy = e.touches[0].clientY - g.y;
+  if (!g.on) {
+    if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) { picTouch = null; return; }   // scrolling the page
+    if (Math.abs(dx) < 8) return;
+    g.on = true; picStop();
+  }
+  var list = picsOf(state.kata), side = dx < 0 ? 1 : -1, nb = list[pic.i + side], W = st.clientWidth || 300;
+  if (!nb) dx = dx / 3;   // first or last: stiff
+  g.dx = dx;
+  if (!motionOn()) return;
+  picFace().style.transform = 'translateX(' + dx + 'px)';
+  var k = $('picPeek'), src = nb && picCache[nb.id];
+  if (k && src) {
+    if (k.getAttribute('src') !== src) k.src = src;
+    k.hidden = false; k.style.transform = 'translateX(' + (side * W + dx) + 'px)';
+  }
+  else if (k) k.hidden = true;
+  g.side = side;
+}, { passive: true });
+function picTouchEnd() {
+  var g = picTouch;
+  picTouch = null;
+  if (!g || !g.on || !$('picStage')) return;
+  var list = picsOf(state.kata), W = $('picStage').clientWidth || 300, fast = Math.abs(g.dx) > 30 && Date.now() - g.t < 260;
+  var n = pic.i + (g.dx < 0 ? 1 : -1);
+  if (list[n] && (Math.abs(g.dx) > W / 4 || fast)) { delete picBad[list[n].id]; picSlide(n, g.dx); return; }
+  // Spring back
+  var face = picFace(), k = $('picPeek'), opt = { duration: 260, easing: FOLD_EASE };
+  face.style.transform = '';
+  if (motionOn()) face.animate([{ transform: 'translateX(' + g.dx + 'px)' }, { transform: 'none' }], opt);
+  if (k && !k.hidden && motionOn()) {
+    var a = k.animate([{ transform: 'translateX(' + (g.side * W + g.dx) + 'px)' }, { transform: 'translateX(' + (g.side * W) + 'px)' }], opt);
+    a.onfinish = a.oncancel = picPeekOff;
+  }
+  else picPeekOff();
+}
+document.addEventListener('touchend', picTouchEnd, { passive: true });
+document.addEventListener('touchcancel', picTouchEnd, { passive: true });
 
 /* Adding pictures: each photo is shrunk to a JPEG on the phone, then sent. */
 function picId() {
@@ -1846,48 +1921,174 @@ function picAdd(files, forKata) {
   // Some phones give a picked photo no type: let picShrink decide whether it can read it.
   var list = all.filter(function (f) { return !f.type || /^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(f.name || ''); });
   var why = !all.length ? '' : !kata ? 'Open a kata first, then add its pictures.' : !list.length ? 'Those files aren’t pictures.' :
-    pic.busy ? 'Still adding the last pictures. Wait for that to finish.' : !(state.data && state.data.pictures) ? 'Pictures aren’t ready yet. Tap Refresh and try again.' : '';
+    !(state.data && state.data.pictures) ? 'Pictures aren’t ready yet. Tap Refresh and try again.' : '';
   if (why) {
     toast(why, true);
     report({ stage: 'picAdd', why: why, n: all.length, types: all.slice(0, 3).map(function (f) { return (f.type || '?') + ' ' + Math.round((f.size || 0) / 1024) + 'KB'; }).join(', ') });
     return;
   }
   if (!list.length) return;
-  toast('Getting ' + (list.length === 1 ? 'the picture' : list.length + ' pictures') + ' ready…');
-  var start = picsOf(kata).length;
-  if (start + list.length > PIC_LIMIT) { toast('A kata can have up to ' + PIC_LIMIT + ' pictures. ' + kata + ' has ' + start + '.', true); return; }
-  list.sort(function (a, b) { return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }); });
-  var slow = useScriptRoute, added = 0, skipped = 0;
-  pic.busy = true; render();
-  var step = function (i) {
-    if (i >= list.length) return Promise.resolve();
-    var label = 'Adding picture ' + (i + 1) + ' of ' + list.length;
-    toast(label + '…');
-    return picShrink(list[i], slow ? 1080 : 1280, slow ? 0.74 : 0.8).then(function (shot) { return shot; }, function () { return null; }).then(function (shot) {
-      if (!shot) { skipped++; return step(i + 1); }
-      var up = picId();
-      return picSend(kata, up, shot, function (f) { toast(label + ' · ' + Math.round(f * 100) + '%…'); }).then(function (res) {
-        picKeep(up, shot.src);
-        added++;
-        if (state.data && state.data.pictures) { state.data.pictures[kata] = res.list; cacheData(); }
-        if (state.kata === kata) render();
-        return step(i + 1);
-      });
-    });
-  };
-  step(0).then(function () {
-    pic.busy = false;
-    if (added && state.kata === kata) { pic.i = Math.min(start, picsOf(kata).length - 1); pic.open = true; }
-    render();
-    if (added && state.kata === kata) picTurn(1);
-    if (added) toast('Added ' + added + (added === 1 ? ' picture' : ' pictures') + (skipped ? ' · couldn’t read ' + skipped : ''));
+  var have = picsOf(kata).length + pqFor(kata);
+  if (have + list.length > PIC_LIMIT) { toast('A kata can have up to ' + PIC_LIMIT + ' pictures. ' + kata + ' has ' + have + '.', true); return; }
+  list.sort(function (a, b) { return (a.name || '').localeCompare(b.name || '', undefined, { numeric: true, sensitivity: 'base' }); });
+  var who = session && session.name, slow = useScriptRoute, saved = 0, skipped = 0;
+  pq.prep += list.length; picChip();
+  toast('Getting ' + (list.length === 1 ? 'the picture' : list.length + ' pictures') + ' ready… keep the tracker open a moment');
+  // One batch at a time, so pictures picked later always queue after these
+  pqPrep = pqPrep.then(function () {
+    var step = function (i) {
+      if (i >= list.length) return Promise.resolve();
+      return picShrink(list[i], slow ? 1080 : 1280, slow ? 0.74 : 0.8).then(function (shot) {
+        var rec = { kata: kata, up: picId(), w: shot.w, h: shot.h, b64: shot.b64, who: who, at: Date.now() };
+        return pqAdd(rec).then(function (seq) { pq.list.push({ seq: seq, kata: kata }); saved++; });
+      }, function () { skipped++; }).then(function () { pq.prep--; picChip(); return step(i + 1); });
+    };
+    return step(0);
+  }).then(function () {
+    if (saved) toast((saved === 1 ? 'Picture saved' : saved + ' pictures saved') + ' on this phone. Sending them now; you can leave this page.' + (skipped ? ' Couldn’t read ' + skipped + '.' : ''));
     else toast('Couldn’t read ' + (skipped === 1 ? 'that picture.' : 'those pictures.'), true);
+    if (state.kata === kata) render();
+    picRun();
   }).catch(function (err) {
-    pic.busy = false; render();
-    report({ stage: 'picAdd', err: errMsg(err), added: added, route: useScriptRoute ? 'script' : 'fetch' });
-    if (/^SIGNED_OUT/.test((err && err.message) || '') && session) { signOut(true, errMsg(err)); return; }
-    toast((added ? 'Added ' + added + ', then stopped: ' : 'Not added: ') + errMsg(err), true);
+    pq.prep = 0; picChip();
+    report({ stage: 'picPrep', err: errMsg(err) });
+    toast('Couldn’t save the pictures on this phone: ' + errMsg(err), true);
   });
+}
+
+/*
+ * The send queue (Dec 1, Gary: "I don't want to have to stay on the screen").
+ * Picked photos are shrunk and saved in this phone's storage straight away (IndexedDB "kt-pics";
+ * in memory if the browser won't allow it), then sent one at a time, oldest first, whatever
+ * screen is open. If the phone pauses the page (another app, screen off) or it's closed, the
+ * rest go when the tracker is open again. Each picture keeps its own upload ID, so one that
+ * did arrive before a pause is never added twice. Signing out empties the queue.
+ */
+var pq = { list: [], running: false, done: 0, prep: 0, frac: 0, paused: '', fails: 0, timer: null, sentTo: {} };
+var pqPrep = Promise.resolve(), pqMem = null, pqDbP = null;
+function pqFor(kata) { return pq.list.filter(function (x) { return x.kata === kata; }).length; }
+function pqDb() {
+  if (!pqDbP) pqDbP = new Promise(function (ok, no) {
+    try {
+      var r = indexedDB.open('kt-pics', 1);
+      r.onupgradeneeded = function () { r.result.createObjectStore('q', { keyPath: 'seq', autoIncrement: true }); };
+      r.onsuccess = function () { ok(r.result); };
+      r.onerror = r.onblocked = function () { no(r.error || new Error('blocked')); };
+    } catch (e) { no(e); }
+  }).catch(function () { pqMem = pqMem || { n: 0, m: {} }; return null; });
+  return pqDbP;
+}
+function pqTx(mode, fn) {
+  return pqDb().then(function (db) {
+    if (!db) { var r = fn(null); return r && typeof r === 'object' && 'result' in r ? r.result : r; }   // kept in memory
+    return new Promise(function (ok, no) {
+      var t = db.transaction('q', mode), req = fn(t.objectStore('q'));
+      t.oncomplete = function () { ok(req && 'result' in req ? req.result : undefined); };
+      t.onerror = t.onabort = function () { no(t.error || new Error('Phone storage failed')); };
+    });
+  });
+}
+function pqAdd(rec) { return pqTx('readwrite', function (st) { if (!st) { var k = ++pqMem.n; pqMem.m[k] = rec; return { result: k }; } return st.add(rec); }); }
+function pqGet(seq) { return pqTx('readonly', function (st) { return st ? st.get(seq) : { result: pqMem.m[seq] }; }); }
+function pqDel(seq) { return pqTx('readwrite', function (st) { if (!st) { delete pqMem.m[seq]; return null; } return st.delete(seq); }); }
+function pqWipe() {
+  pq.list = []; pq.done = 0; pq.paused = ''; pq.frac = 0; pq.sentTo = {}; picChip();
+  pqTx('readwrite', function (st) { if (!st) { pqMem.m = {}; return null; } return st.clear(); }).catch(function () {});
+}
+/** On opening: pick up whatever was left waiting (only this person's; anyone else's is dropped). */
+function pqLoad() {
+  if (!session) return;
+  pqDb().then(function (db) {
+    if (!db) return;
+    var who = session && session.name, keep = [], drop = [], t = db.transaction('q', 'readonly'), c = t.objectStore('q').openCursor();
+    c.onsuccess = function () {
+      var cur = c.result;
+      if (!cur) return;
+      (cur.value && cur.value.who === who ? keep : drop).push({ seq: cur.key, kata: cur.value && cur.value.kata });
+      cur.continue();
+    };
+    t.oncomplete = function () {
+      var have = pq.list.map(function (x) { return x.seq; });
+      pq.list = keep.filter(function (x) { return have.indexOf(x.seq) === -1; }).concat(pq.list).sort(function (a, b) { return a.seq - b.seq; });
+      drop.forEach(function (x) { pqDel(x.seq).catch(function () {}); });
+      picChip(); picRun();
+    };
+  }).catch(function () {});
+}
+function picNetErr(e) { return !!(e && (e.network || /reach the sheet|timed out|route failed|network|failed to fetch|busy|lock/i.test(e.message || ''))); }
+function picBadPic(e) { return /too big|isn’t a picture|No kata called|already has \d+ pictures/i.test((e && e.message) || ''); }
+function std64(b) { b = b.replace(/-/g, '+').replace(/_/g, '/'); while (b.length % 4) b += '='; return b; }
+
+/** Sends the oldest waiting picture, then the next, until none are left or the connection drops. */
+function picRun() {
+  clearTimeout(pq.timer);
+  if (pq.running || !pq.list.length) { picChip(); return; }
+  if (!session || !(state.data && state.data.pictures) || !canReady()) { picChip(); return; }
+  if (document.visibilityState === 'hidden' && pq.paused) return;   // waiting: try again when the page is back
+  pq.running = true; pq.paused = ''; pq.frac = 0; picChip();
+  var item = pq.list[0];
+  pqGet(item.seq).then(function (rec) {
+    if (!rec || !rec.b64) return null;
+    return picSend(rec.kata, rec.up, rec, function (f) { pq.frac = f; picChip(); }).then(function (res) { return { rec: rec, res: res }; });
+  }).then(function (o) {
+    if (o) {
+      picKeep(o.rec.up, 'data:image/jpeg;base64,' + std64(o.rec.b64));
+      if (state.data && state.data.pictures) { state.data.pictures[o.rec.kata] = o.res.list; cacheData(); }
+      pq.done++; pq.sentTo[o.rec.kata] = (pq.sentTo[o.rec.kata] || 0) + 1;
+    }
+    return pqDel(item.seq);
+  }, function (err) {
+    if (/^SIGNED_OUT/.test((err && err.message) || '')) throw err;
+    if (picBadPic(err) || (!picNetErr(err) && ++pq.fails >= 4)) {
+      // The sheet refused this picture (or kept refusing it): drop it and go on with the rest
+      report({ stage: 'picSend', err: errMsg(err), kata: item.kata });
+      toast('One picture for ' + item.kata + ' wasn’t added: ' + errMsg(err), true);
+      return pqDel(item.seq);
+    }
+    throw err;
+  }).then(function () {
+    pq.fails = 0;
+    pq.list = pq.list.filter(function (x) { return x.seq !== item.seq; });
+    pq.running = false; pq.frac = 0;
+    if (state.tab === 'kata' && state.kata === item.kata && !picTouch) render();
+    if (pq.list.length) { picRun(); return; }
+    var where = Object.keys(pq.sentTo), n = pq.done;
+    pq.done = 0; pq.sentTo = {}; picChip();
+    if (n) toast(n + (n === 1 ? ' picture' : ' pictures') + ' added' + (where.length === 1 ? ' to ' + where[0] : ''));
+  }, function (err) {
+    pq.running = false; pq.frac = 0;
+    if (/^SIGNED_OUT/.test((err && err.message) || '')) { picChip(); if (session) signOut(true, errMsg(err)); return; }
+    // No connection (or the sheet is busy): keep everything and try again shortly
+    pq.paused = picNetErr(err) ? 'Waiting for a connection' : errMsg(err);
+    report({ stage: 'picSend', err: errMsg(err), waiting: pq.list.length, route: useScriptRoute ? 'script' : 'fetch' });
+    picChip();
+    pq.timer = setTimeout(picRun, 20000);
+  });
+}
+/** The chip on every screen while pictures are being prepared or sent. Tap: go to that kata (and try again now). */
+function picChip() {
+  var c = $('pqChip');
+  var n = pq.list.length, busy = n || pq.prep;
+  if (!busy) {
+    if (c) c.hidden = true;
+    document.body.style.setProperty('--pqh', '0px');
+    return;
+  }
+  if (!c) {
+    c = document.createElement('button');
+    c.type = 'button'; c.id = 'pqChip'; c.className = 'pqchip'; c.setAttribute('data-pqchip', '');
+    document.body.appendChild(c);
+  }
+  var total = pq.done + n, at = Math.min(total, pq.done + 1);
+  var text = pq.prep ? 'Getting ' + pq.prep + (pq.prep === 1 ? ' picture' : ' pictures') + ' ready…'
+    : pq.paused ? n + (n === 1 ? ' picture' : ' pictures') + ' waiting · ' + pq.paused
+    : 'Sending picture ' + at + ' of ' + total;
+  c.classList.toggle('paused', !!pq.paused && !pq.prep);
+  c.innerHTML = '<span class="ring"></span><span class="t">' + esc(text) + '</span>' +
+    (!pq.prep && !pq.paused && total ? '<span class="bar" style="width:' + Math.round((pq.done + pq.frac) / total * 100) + '%"></span>' : '');
+  c.setAttribute('aria-label', text + (pq.paused ? '. Tap to try again.' : '. Tap to open the kata.'));
+  c.hidden = false;
+  document.body.style.setProperty('--pqh', (c.offsetHeight + 8) + 'px');
 }
 
 /* Editing (instructors and admins): captions, order, removing. Changes are sent one after another. */
@@ -2875,11 +3076,15 @@ document.addEventListener('click', function (e) {
   else if (d.rfocus !== undefined) { var was = rd.focus || !!rd.kata; rd.focus = !was; if (was) rd.kata = null; render(); }
   else if (d.rclear) { rd[d.rclear] = null; render(); }
   else if (d.picadd !== undefined) {
-    if (pic.busy) { toast('Still adding the last pictures. Wait for that to finish.', true); return; }
     pic.addKata = state.kata; pic.picking = Date.now();
     picInput().click();
   }
   else if (d.picgo) { picStop(); picGo(+d.picgo); }
+  else if (d.pqchip !== undefined) {
+    var qk = pq.list.length && pq.list[0].kata;
+    if (pq.paused) { pq.paused = ''; picRun(); }
+    if (qk && !(state.tab === 'kata' && state.kata === qk)) go('kata', null, qk);
+  }
   else if (d.picplay !== undefined) { picPlayToggle(); }
   else if (d.picfull !== undefined) { picFull(!pic.full); }
   else if (d.picfold !== undefined) { pic.open = !pic.open; store('kt.picopen', pic.open ? null : '0'); if (!pic.open) picStop(); render(); }
@@ -3041,6 +3246,7 @@ document.addEventListener('pointerdown', function (e) {
 
 // Moderators coming back to the app see new requests without pressing Refresh.
 document.addEventListener('visibilitychange', function () {
+  if (document.visibilityState === 'visible' && pq.list.length && !pq.running) picRun();   // pictures left waiting while the phone paused the page
   if (pic.picking && Date.now() - pic.picking < 120000) return;   // back from the photo picker: leave the page alone
   if (document.visibilityState === 'visible' && Date.now() - lastLoad > 30000) load();
 });
@@ -3062,7 +3268,7 @@ function load(manual) {
     .then(function (data) {
       if (session !== asked) return;              // signed in or out meanwhile
       if (data.signedOut && session) { state.data = data; signOut(true, 'Please sign in again.'); return; }
-      if (pic.busy && data.pictures && state.data && state.data.pictures) data.pictures = state.data.pictures;
+      if (pq.running && data.pictures && state.data && state.data.pictures) data.pictures = state.data.pictures;   // mid-send: keep the newer list
       picBad = {};
       state.data = data; state.stale = false;
       if (session && data.me) { session.level = data.me.level; }
@@ -3070,6 +3276,7 @@ function load(manual) {
       $('dojoName').textContent = data.dojoName || 'Dojo';
       applyLink();
       render();
+      picRun();
     })
     .catch(function (err) {
       state.stale = false;
@@ -3121,6 +3328,9 @@ function applyLink() {
   try { history.replaceState(snapshot(), '', location.pathname); } catch (e) {}
   render();
   load();
+  pqLoad();
+  window.addEventListener('online', function () { if (pq.list.length) { pq.paused = ''; picRun(); } });
+  window.addEventListener('pageshow', function () { if (pq.list.length && !pq.running) picRun(); });
   wixHello();
 })();
 })();
