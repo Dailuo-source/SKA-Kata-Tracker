@@ -40,7 +40,8 @@ var REQ_HEAD = ['ID', 'Time', 'Type', 'Member', 'Kata', 'From', 'To', 'Note', 'S
 var LEVELS = ['Member', 'Moderator', 'Instructor', 'Admin'];
 // Kata pictures (Nov 2026): one row per picture. A movement's number is its place in the kata's list
 // (Order), so reordering renumbers. The files sit in one private Drive folder (Script Property PICS_FOLDER).
-var PIC_HEAD = ['ID', 'Kata', 'Order', 'File ID', 'Caption', 'Width', 'Height', 'Added by', 'Added at'];
+var PIC_HEAD = ['ID', 'Kata', 'Order', 'File ID', 'Caption', 'Width', 'Height', 'Added by', 'Added at', 'Kind'];
+// Kind (Dec 1): Silhouette (made on the phone, Gary's choice; the photo never leaves it) or Photo.
 var PICS_FOLDER_NAME = 'S.A. Karate Kata Tracker pictures';
 var PIC_MAX_BYTES = 3 * 1024 * 1024;   // one picture, after the page has shrunk it
 var PIC_MAX_PER_KATA = 150;
@@ -844,15 +845,15 @@ function readPictures_(ss) {
     var id = str_(v[r][c('ID')]), kata = str_(v[r][c('Kata')]);
     if (!id || !kata) continue;
     out.push({ row: r + 1, id: id, kata: kata, order: Number(v[r][c('Order')]) || 9999, fileId: str_(v[r][c('File ID')]),
-      cap: str_(v[r][c('Caption')]), w: Number(v[r][c('Width')]) || 0, h: Number(v[r][c('Height')]) || 0 });
+      cap: str_(v[r][c('Caption')]), w: Number(v[r][c('Width')]) || 0, h: Number(v[r][c('Height')]) || 0, kind: str_(v[r][c('Kind')]) });
   }
   return out.sort(function (a, b) { return a.order - b.order || a.row - b.row; });
 }
 
-/** { kata name: [{ id, cap, w, h }] in movement order }. File IDs never go to the page. */
+/** { kata name: [{ id, cap, w, h, k }] in movement order } (k 's' = silhouette). File IDs never go to the page. */
 function picturesByKata_(rows) {
   var out = {};
-  rows.forEach(function (p) { (out[p.kata] = out[p.kata] || []).push({ id: p.id, cap: p.cap, w: p.w, h: p.h }); });
+  rows.forEach(function (p) { (out[p.kata] = out[p.kata] || []).push({ id: p.id, cap: p.cap, w: p.w, h: p.h, k: p.kind === 'Silhouette' ? 's' : '' }); });
   return out;
 }
 function picReply_(ss, kata) { return { kata: kata, list: picturesByKata_(readPictures_(ss))[kata] || [] }; }
@@ -880,8 +881,11 @@ function picDone_(ss, s, up) {
  * Adds a picture to the end of a kata's slideshow. up = the page's own ID for this upload, so a
  * picture sent twice (a retry after a lost reply) is only ever added once.
  * The picture is either data (whole) or the n pieces sent earlier under key.
+ * replaceId (Dec 1, "Make silhouettes"): instead of adding, swap that picture's image in place
+ * (same number and caption; it takes up as its new ID; the old file goes to the Drive bin).
+ * kind: 'sil' for a silhouette, else a photo.
  */
-function addPicture_(ss, s, kata, up, n, w, h, caption, data, key) {
+function addPicture_(ss, s, kata, up, n, w, h, caption, data, key, replaceId, kind) {
   kata = str_(kata); up = picUp_(up);
   if (!readKata_(ss, getSettings_()).some(function (k) { return k.name === kata; })) throw new Error('No kata called ' + kata + '.');
   var b64 = str_(data);
@@ -902,13 +906,30 @@ function addPicture_(ss, s, kata, up, n, w, h, caption, data, key) {
   var bytes = Utilities.base64DecodeWebSafe(pad64_(b64));
   if (bytes.length > PIC_MAX_BYTES) throw new Error('That picture is too big.');
   if (bytes.length < 100 || (bytes[0] & 255) !== 0xFF || (bytes[1] & 255) !== 0xD8) throw new Error('That isn’t a picture the tracker can use.');
+  var kindName = str_(kind) === 'sil' ? 'Silhouette' : 'Photo';
   return withLock_(function () {
     var rows = readPictures_(ss);
     if (rows.some(function (p) { return p.id === up; })) return picReply_(ss, kata);   // already saved
+    var sh = ss.getSheetByName(TAB.PICTURES);
+    if (replaceId) {
+      var old = rows.filter(function (p) { return p.id === str_(replaceId); })[0];
+      if (!old || old.kata !== kata) throw new Error('That picture is gone. Refresh and try again.');
+      var nf = picsRoot_().createFile(Utilities.newBlob(bytes, 'image/jpeg', kata + ' ' + up + '.jpg'));
+      var col = function (name) { return PIC_HEAD.indexOf(name) + 1; };
+      sh.getRange(old.row, col('ID')).setValue(up);
+      sh.getRange(old.row, col('File ID')).setValue(nf.getId());
+      sh.getRange(old.row, col('Width')).setValue(picDim_(w));
+      sh.getRange(old.row, col('Height')).setValue(picDim_(h));
+      sh.getRange(old.row, col('Kind')).setValue(kindName);
+      var of = picFile_(old.fileId);
+      if (of) { try { of.setTrashed(true); } catch (e) {} }
+      SpreadsheetApp.flush();
+      return picReply_(ss, kata);
+    }
     var mine = rows.filter(function (p) { return p.kata === kata; });
     if (mine.length >= PIC_MAX_PER_KATA) throw new Error(kata + ' already has ' + PIC_MAX_PER_KATA + ' pictures.');
     var file = picsRoot_().createFile(Utilities.newBlob(bytes, 'image/jpeg', kata + ' ' + up + '.jpg'));
-    ss.getSheetByName(TAB.PICTURES).appendRow([up, kata, mine.length + 1, file.getId(), picCaption_(caption), picDim_(w), picDim_(h), s.name, new Date()]);
+    sh.appendRow([up, kata, mine.length + 1, file.getId(), picCaption_(caption), picDim_(w), picDim_(h), s.name, new Date(), kindName]);
     picRenumber_(ss, kata);
     SpreadsheetApp.flush();
     return picReply_(ss, kata);
